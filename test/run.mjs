@@ -318,6 +318,47 @@ await test('lays Wikidata genres over the books and lifts the pairs that share o
   assert.deepEqual(genresBetween(bookMap.graph, bookId('OL5W'), bookMap.seedId), ['superhero fiction']);
 });
 
+await test('draws Wikidata’s book-to-book claims as arrows from the earlier book', async () => {
+  // This overlay fetches the books it brings along, so it lands after the genres do.
+  for (let i = 0; i < 40 && !bookMap.graph.hasNode(bookId('OL11W')); i++) await new Promise((r) => setTimeout(r, 50));
+  const edge = bookMap.graph.edge(bookId('OL7W'), bookId('OL2W'));
+  assert.ok(edge, 'Nineteen Eighty-Four and V for Vendetta should be linked');
+  const attrs = bookMap.graph.getEdgeAttributes(edge);
+  assert.equal(attrs.relation, 'inspiredBy');
+  assert.equal(attrs.influence, true);
+  assert.equal(attrs.from, bookId('OL7W'));
+  assert.equal(attrs.to, bookId('OL2W'));
+});
+
+await test('brings a book onto its source’s map on lineage alone', async () => {
+  // Doomsday Clock shares no subject with anything, so only the claim put it here.
+  const sequel = bookId('OL11W');
+  assert.ok(bookMap.graph.hasNode(sequel), 'the sequel was not brought onto the map');
+  assert.equal(bookMap.graph.getNodeAttribute(sequel, 'lineage'), true);
+  const attrs = bookMap.graph.getEdgeAttributes(bookMap.graph.edge(bookMap.seedId, sequel));
+  assert.equal(attrs.relation, 'follows');
+  assert.equal(attrs.from, bookMap.seedId);
+  assert.equal(attrs.overlap, null);
+});
+
+await test('lineage only brings books to the map they belong to', async () => {
+  const other = await buildBookMap('OL5W', ctx);
+  await new Promise((r) => setTimeout(r, 600));
+  assert.ok(other.graph.hasNode(bookId('OL1W')), 'Watchmen should sit beside The Dark Knight Returns');
+  assert.ok(!other.graph.hasNode(bookId('OL11W')), 'a neighbour’s sequel was brought along');
+});
+
+await test('reads a claim from either end and keeps one link per pair', async () => {
+  const both = await wd.lineageOf(['OL1W', 'OL11W', 'OL2W']);
+  assert.deepEqual(
+    both.edges.map((e) => [e.from.key, e.to.key, e.relation]).sort(),
+    [['OL1W', 'OL11W', 'follows'], ['OL7W', 'OL2W', 'inspiredBy']],
+  );
+  const orwell = both.edges.find((e) => e.from.key === 'OL7W');
+  assert.equal(orwell.from.label, 'Nineteen Eighty-Four');
+  assert.deepEqual((await wd.lineageOf([])).edges, []);
+});
+
 await test('a book Wikidata has never heard of keeps its place', () => {
   const unknown = bookMap.graph.getNodeAttributes(bookId('OL9W'));
   assert.deepEqual(unknown.genres, []);

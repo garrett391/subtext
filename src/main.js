@@ -363,6 +363,7 @@ async function load(incoming) {
   sheet.reveal();
   updateInsets();
 
+  let settled = false;
   const ctx = {
     check() {
       if (token !== app.token) throw new StaleError();
@@ -372,6 +373,12 @@ async function load(incoming) {
       app.graph = graph;
       if ('centerId' in options) app.seedId = options.centerId;
       view.setGraph(graph, options);
+      // An overlay that arrives after the map is up and brings books with it
+      // has made the overview's count and list out of date.
+      if (options.grown && settled) {
+        refreshAnalysis();
+        if (!app.selectedId && !app.pathFrom && !app.pathShown) showOverview();
+      }
     },
     progress(message) {
       if (token === app.token) status.loading(message);
@@ -424,6 +431,7 @@ async function load(incoming) {
 
     refreshAnalysis();
     status.hide();
+    settled = true;
     if (!app.selectedId) showOverview();
   } catch (err) {
     if (err instanceof StaleError) return;
@@ -497,7 +505,29 @@ const percent = (w) => `${Math.round(w * 100)}%`;
 function seedWeight(id) {
   if (!app.seedId || id === app.seedId || !app.graph.hasNode(app.seedId)) return null;
   const edge = app.graph.edge(id, app.seedId);
-  return edge ? app.graph.getEdgeAttribute(edge, 'weight') : null;
+  if (!edge) return null;
+  // A lineage arrow carries its own weight; what the subjects said, if they
+  // said anything, was set aside next to it.
+  const attrs = app.graph.getEdgeAttributes(edge);
+  return attrs.relation ? (attrs.overlap ?? null) : attrs.weight;
+}
+
+const LINEAGE_PHRASE = {
+  basedOn: (later, earlier) => `${later} is based on ${earlier}`,
+  inspiredBy: (later, earlier) => `${later} was inspired by ${earlier}`,
+  follows: (later, earlier) => `${later} follows ${earlier}`,
+};
+
+/** The book-to-book claims Wikidata makes about a dot and others on this map, as sentences. */
+function lineageLines(id) {
+  const lines = [];
+  app.graph.forEachEdge(id, (_edge, attrs) => {
+    const phrase = LINEAGE_PHRASE[attrs.relation];
+    if (phrase && app.graph.hasNode(attrs.from) && app.graph.hasNode(attrs.to)) {
+      lines.push(`Wikidata records that ${phrase(labelOf(attrs.to), labelOf(attrs.from))}.`);
+    }
+  });
+  return lines.slice(0, 3);
 }
 
 // On a collection map every book answers to the collection equally, so what's
@@ -576,6 +606,14 @@ function sharedLine(id) {
 function relationText(id, node) {
   if (app.route.type === 'path') return pathRelation(id, node);
   if (app.route.type === 'influence') return influenceRelation(id, node);
+  const lineage = lineageLines(id).join(' ');
+  const catalogue = catalogueRelation(id, node);
+  // A book that is only here because of its lineage has nothing else to say.
+  if (lineage && node.lineage && !node.seed && seedWeight(id) == null) return lineage;
+  return [catalogue, lineage].filter(Boolean).join(' ') || null;
+}
+
+function catalogueRelation(id, node) {
   if (node.seed) {
     return app.route.type === 'book' ? 'This map starts from this book.' : 'This map starts from this writer.';
   }
@@ -610,7 +648,7 @@ function overviewNote() {
     const sizes = counted.length
       ? `${formatList(counted.map((c) => `${c.workCount.toLocaleString('en')} under ${titleCaseSubject(c.subject).toLowerCase()}`))}. `
       : '';
-    return `${sizes}Bigger dots answer to more of your subjects. Lines join books catalogued alike.`;
+    return `${sizes}Bigger dots answer to more of your subjects. Lines join books catalogued alike.${lineageNote()}`;
   }
   if (isCollection(app.route.type)) {
     const { kind = 'genre', label = '', known = 0, truncated = false, drawn = 0 } = app.collection || {};
@@ -619,7 +657,7 @@ function overviewNote() {
     if (kind === 'award') carry = isList(label) ? 'are on this list' : 'won this award';
     else if (kind === 'theme') carry = 'have this as a main subject';
     const which = drawn < known ? `The ${drawn} best known are drawn.` : 'All of them are drawn.';
-    return `${count} on Wikidata ${carry} and have an Open Library record. ${which} Bigger dots are books Wikipedia covers in more languages. Lines join books catalogued alike.`;
+    return `${count} on Wikidata ${carry} and have an Open Library record. ${which} Bigger dots are books Wikipedia covers in more languages. Lines join books catalogued alike.${lineageNote()}`;
   }
   if (app.route.type === 'influence') {
     return 'Arrows run from the writer who influenced to the writer who was influenced. Earlier generations sit to the left. These are editorial claims on Wikidata, not measurements — read them as arguments.';
@@ -629,7 +667,14 @@ function overviewNote() {
       ? 'The books around each step, so you can see what the route travels through.'
       : 'No route connected these two. The map shows both ends and their nearest neighbours.';
   }
-  return 'Lines join things catalogued under the same specific subjects. The more unusual the subject, the stronger the line.';
+  return `Lines join things catalogued under the same specific subjects. The more unusual the subject, the stronger the line.${lineageNote()}`;
+}
+
+/** Arrows on a map of books need a word of explanation, and only where there are some. */
+function lineageNote() {
+  return app.graph.someEdge((_edge, attrs) => Boolean(attrs.relation))
+    ? ' Arrows run from a book to one Wikidata records as based on it, inspired by it or following it.'
+    : '';
 }
 
 function showOverview() {

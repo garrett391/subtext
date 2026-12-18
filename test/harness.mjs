@@ -115,6 +115,24 @@ const WORKS = [
     ddc: ['741.5973'],
     pages: 572,
   },
+  // Catalogued under headings nothing else here uses, so no subject search can
+  // bring it onto a map: only Wikidata's claim that it follows Watchmen does.
+  {
+    key: 'OL11W',
+    title: 'Doomsday Clock',
+    author: ['OL9A', 'Geoff Johns'],
+    year: 2019,
+    editions: 6,
+    subjects: ['Clocks and watches', 'Time travel'],
+    pages: 448,
+  },
+];
+
+// Wikidata's book-to-book claims, earlier work first: Orwell's novel as an
+// inspiration for V for Vendetta, and a sequel to Watchmen.
+const LINEAGE = [
+  ['OL7W', 'OL2W', 'inspiredBy'],
+  ['OL1W', 'OL11W', 'follows'],
 ];
 
 const AUTHORS = {
@@ -126,6 +144,7 @@ const AUTHORS = {
   OL6A: { name: 'George Orwell', birth_date: '1903', death_date: '1950', remote_ids: { wikidata: 'Q3335' } },
   OL7A: { name: 'Aldous Huxley', birth_date: '1894', death_date: '1963', remote_ids: {} },
   OL8A: { name: 'Chris Ware', birth_date: '1967', remote_ids: {} },
+  OL9A: { name: 'Geoff Johns', birth_date: '1973', remote_ids: {} },
 };
 
 // Wikidata influence claims, recorded the way P737 is: on the influenced party.
@@ -452,6 +471,29 @@ function bindingsFor(query) {
     if (SERIES[key]) row('series', { value: entity(SERIES[key][0]), valueLabel: literal(SERIES[key][1]), ordinal: literal(String(SERIES[key][2])) });
     if (ARTICLES[key]) row('article', { text: literal(`https://en.wikipedia.org/wiki/${ARTICLES[key]}`) });
     row('description', { text: literal(`Wikidata's line on ${key}`) });
+    return rows;
+  }
+
+  // lineageOf: VALUES ?ol { "OL1W" … } with the based-on family of properties.
+  // Each claim comes back once for every asked-about book it touches, seen from
+  // that book's end, as the real query returns it.
+  if (query.includes('wdt:P4969')) {
+    const keys = new Set([...query.matchAll(/"(OL\d+W)"/g)].map((m) => m[1]));
+    const titleOf = (key) => WORKS.find((w) => w.key === key)?.title || key;
+    const rows = [];
+    for (const [from, to, rel] of LINEAGE) {
+      const row = (asked, other, dir) =>
+        rows.push({
+          ol: literal(asked),
+          rel: literal(rel),
+          dir: literal(dir),
+          other: entity(ITEM_OF[other] || `Q9${other.replace(/\D/g, '')}`),
+          otherLabel: literal(titleOf(other)),
+          otherOl: literal(other),
+        });
+      if (keys.has(to)) row(to, from, 'to');
+      if (keys.has(from)) row(from, to, 'from');
+    }
     return rows;
   }
 

@@ -248,6 +248,7 @@ export function createPanel(root, actions) {
     const themesSlot = h('div');
     const awardsSlot = h('div');
     const seriesSlot = h('div');
+    const lineageSlot = h('div');
     const alsoSlot = h('div');
     const descriptionSlot = h('div');
     const catalogueLink = h('div');
@@ -318,10 +319,13 @@ export function createPanel(root, actions) {
         node,
         mapAuthor ? [button(`Map ${mapAuthor.name}`, () => actions.openAuthor(mapAuthor.key, mapAuthor.name))] : [],
       ),
+      lineageSlot,
       relatedSection(node, token),
       alsoSlot,
       h('div', { class: 'section' }, catalogueLink, articleLink),
     );
+
+    loadLineage(node, token, lineageSlot);
 
     ol.bookByKey(node.key)
       .then((book) => {
@@ -526,6 +530,82 @@ export function createPanel(root, actions) {
     wd.workFacts(node.key)
       .then(done)
       .catch(() => done(null));
+  }
+
+  /**
+   * The books Wikidata ties this one to directly — what it was based on or
+   * follows, and what was based on it or followed. Most books have none, and
+   * then nothing is shown: an empty heading on nine panels in ten would only
+   * teach people to stop reading it.
+   */
+  function loadLineage(node, token, slot) {
+    if (!/^OL\d+W$/.test(node.key || '')) {
+      slot.remove();
+      return;
+    }
+    const BEFORE = { basedOn: 'Its source', inspiredBy: 'An inspiration', follows: 'Comes before it' };
+    const AFTER = { basedOn: 'Based on it', inspiredBy: 'Inspired by it', follows: 'Follows it' };
+
+    const list = (ends, heading, hint) =>
+      ends.length
+        ? h(
+            'div',
+            { class: 'subsection' },
+            h('h4', { text: heading }),
+            h('p', { class: 'hint', text: hint }),
+            h(
+              'ul',
+              { class: 'link-list' },
+              ends.slice(0, 8).map(({ book, sub }) =>
+                h(
+                  'li',
+                  {},
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'list-button',
+                      onClick: () => {
+                        const drawn = actions.locate({ kind: 'book', key: book.key });
+                        if (drawn) actions.selectNode(drawn, { focus: true });
+                        else actions.openBook(book.key, book.label);
+                      },
+                    },
+                    h('span', { class: 'list-main', text: book.label }),
+                    h('span', { class: 'list-sub', text: sub }),
+                  ),
+                ),
+              ),
+            ),
+          )
+        : null;
+
+    wd.lineageOf([node.key])
+      .then((result) => {
+        if (token !== detailToken) return;
+        const before = [];
+        const after = [];
+        for (const edge of result?.edges || []) {
+          if (edge.to.key === node.key && edge.from.label) before.push({ book: edge.from, sub: BEFORE[edge.relation] });
+          else if (edge.from.key === node.key && edge.to.label) after.push({ book: edge.to, sub: AFTER[edge.relation] });
+        }
+        if (!before.length && !after.length) {
+          slot.remove();
+          return;
+        }
+        slot.replaceWith(
+          h(
+            'section',
+            { class: 'section lineage' },
+            h('h3', { text: 'Lineage' }),
+            list(before, 'Comes from', `Books Wikidata records ${node.label} as drawing on or following.`),
+            list(after, 'Led to', `Books Wikidata records as drawing on or following ${node.label}.`),
+          ),
+        );
+      })
+      .catch(() => {
+        if (token === detailToken) slot.remove();
+      });
   }
 
   // ---------- Author ----------

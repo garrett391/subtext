@@ -618,6 +618,92 @@ export function influenceNeighbours(qids) {
   });
 }
 
+// ---------- Lineage ----------
+
+/**
+ * What Wikidata records between one book and another, as opposed to between
+ * their writers: that one is based on another (P144, or P4969 said from the
+ * other end), was inspired by it (P941), or follows it (P155, or P156 from the
+ * other end). These are the links a catalogue cannot hold — Wide Sargasso Sea
+ * and Jane Eyre share almost no subject headings — and they are sparse: most
+ * books have none.
+ *
+ * Asked of a set of books, in both directions. The far end has to carry an
+ * Open Library work ID, which is what keeps the films, operas and video games
+ * that are "based on" famous novels out of a map of books.
+ *
+ * Returns `{ edges }`, each `{ from, to, relation }` running from the earlier
+ * or source work to the later or derived one, with `from` and `to` as
+ * `{ key, label }` — or null when the service couldn't be reached.
+ */
+export function lineageOf(openLibraryKeys) {
+  const keys = [...new Set(openLibraryKeys.filter((k) => /^OL\d+W$/.test(k || '')))].sort();
+  if (!keys.length) return Promise.resolve({ edges: [] });
+
+  return cached(`wd:lineage:${keys.join(',')}`, async () => {
+    const edges = new Map();
+    let reachable = false;
+
+    for (const batch of chunk(keys, BATCH)) {
+      // ?dir says which end the asked-about book is: "to" when the other book
+      // came first, "from" when the other book came after.
+      const rows = await runQuery(`
+        SELECT DISTINCT ?ol ?rel ?dir ?other ?otherLabel ?otherOl WHERE {
+          VALUES ?ol { ${quoted(batch)} }
+          ?item wdt:P648 ?ol .
+          {
+            { ?item wdt:P144 ?other . } UNION { ?other wdt:P4969 ?item . }
+            BIND("basedOn" AS ?rel) BIND("to" AS ?dir)
+          } UNION {
+            { ?other wdt:P144 ?item . } UNION { ?item wdt:P4969 ?other . }
+            BIND("basedOn" AS ?rel) BIND("from" AS ?dir)
+          } UNION {
+            ?item wdt:P941 ?other .
+            BIND("inspiredBy" AS ?rel) BIND("to" AS ?dir)
+          } UNION {
+            ?other wdt:P941 ?item .
+            BIND("inspiredBy" AS ?rel) BIND("from" AS ?dir)
+          } UNION {
+            { ?item wdt:P155 ?other . } UNION { ?other wdt:P156 ?item . }
+            BIND("follows" AS ?rel) BIND("to" AS ?dir)
+          } UNION {
+            { ?other wdt:P155 ?item . } UNION { ?item wdt:P156 ?other . }
+            BIND("follows" AS ?rel) BIND("from" AS ?dir)
+          }
+          ?other wdt:P648 ?otherOl .
+          FILTER(REGEX(?otherOl, "^OL[0-9]+W$"))
+          SERVICE wikibase:label { bd:serviceParam wikibase:language "en,mul". }
+        }
+        LIMIT 600`);
+      if (rows === null) continue;
+      reachable = true;
+      for (const row of rows) {
+        const key = value(row, 'ol');
+        const otherKey = value(row, 'otherOl');
+        const relation = value(row, 'rel');
+        const label = value(row, 'otherLabel');
+        if (!key || !otherKey || key === otherKey || !relation) continue;
+        const asked = { key, label: '' };
+        const other = { key: otherKey, label: isPlaceholder(label) ? '' : label };
+        const [from, to] = value(row, 'dir') === 'to' ? [other, asked] : [asked, other];
+        const id = `${from.key}>${to.key}`;
+        const known = edges.get(id);
+        // One link per pair. "Based on" says more than "follows", so it wins
+        // when both are recorded; a label learnt from either direction is kept.
+        if (!known) edges.set(id, { from, to, relation });
+        else {
+          if (LINEAGE_RANK[relation] < LINEAGE_RANK[known.relation]) known.relation = relation;
+          known.from.label ||= from.label;
+          known.to.label ||= to.label;
+        }
+      }
+    }
+    return reachable ? { edges: [...edges.values()] } : null;
+  });
+}
+
+const LINEAGE_RANK = { basedOn: 0, inspiredBy: 1, follows: 2 };
+
 // Writers collect honours of every kind — doctorates, orders, fellowships.
 // Only the ones that are about the writing are shown.
 const LITERARY_HONOUR = /prize|award|medal/i;

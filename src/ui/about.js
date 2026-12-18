@@ -54,7 +54,7 @@ export function createAbout() {
         h('h3', { text: 'Wikidata' }),
         h('p', {
           class: 'hint',
-          text: 'Supplies the influence arrows, from claims editors have recorded that one writer shaped another, and three controlled vocabularies that can each be mapped in their own right: genres, main subjects, and awards. It also knows when a book was first published and in what language. Coverage is deep for well-documented books and writers and empty for many others, and influence is an argument rather than a measurement. When Wikidata is busy, those pieces are missing and nothing else changes.',
+          text: 'Supplies the influence arrows, from claims editors have recorded that one writer shaped another, the arrows between books, from claims that one is based on, inspired by or follows another, and three controlled vocabularies that can each be mapped in their own right: genres, main subjects, and awards. It also knows when a book was first published and in what language. Coverage is deep for well-documented books and writers and empty for many others, and influence is an argument rather than a measurement. When Wikidata is busy, those pieces are missing and nothing else changes.',
         }),
         link('https://www.wikidata.org', 'wikidata.org'),
       ),

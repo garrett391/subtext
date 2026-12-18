@@ -245,6 +245,73 @@ async function addGenreOverlay(g, ctx, weaveOptions = {}) {
   return landed;
 }
 
+// How many books a map's seed may bring with it on the strength of lineage
+// alone. A famous novel has dozens of retellings; the map is still about what
+// sits beside it.
+const LINEAGE_GUESTS = 6;
+
+/**
+ * Lays Wikidata's book-to-book claims over a map of books: based on, inspired
+ * by, follows. A link between two books already drawn becomes an arrow from the
+ * earlier to the later. When the map has a seed, the books its own links lead
+ * to are brought onto the map even though no shared subject put them there —
+ * which is the point: they are what the catalogue can't see.
+ *
+ * Returns how many links were drawn, or null if Wikidata couldn't be reached.
+ */
+async function addLineageOverlay(g, ctx, { seedId = null } = {}) {
+  const keys = g
+    .filterNodes((_id, attrs) => attrs.kind === 'book' && /^OL\d+W$/.test(attrs.key || ''))
+    .map((id) => g.getNodeAttribute(id, 'key'));
+  if (!keys.length) return 0;
+
+  const result = await wd.lineageOf(keys);
+  if (!result) return null;
+  ctx.check();
+
+  const seedKey = seedId && g.hasNode(seedId) ? g.getNodeAttribute(seedId, 'key') : null;
+  const guests = [];
+  for (const edge of result.edges) {
+    const strangers = [edge.from, edge.to].filter((end) => !g.hasNode(bookId(end.key)));
+    const touchesSeed = edge.from.key === seedKey || edge.to.key === seedKey;
+    if (strangers.length === 1 && touchesSeed && !guests.includes(strangers[0].key)) guests.push(strangers[0].key);
+  }
+
+  let grown = false;
+  if (guests.length) {
+    let books = [];
+    try {
+      books = await ol.booksByKeys(guests.slice(0, LINEAGE_GUESTS));
+    } catch (err) {
+      rethrowStale(err);
+    }
+    ctx.check();
+    for (const book of books) {
+      const id = bookId(book.key);
+      if (g.hasNode(id)) continue;
+      upsertNode(g, id, bookNode(book, 0.6, 1, { lineage: true }));
+      grown = true;
+    }
+  }
+
+  let drawn = 0;
+  for (const edge of result.edges) {
+    const from = bookId(edge.from.key);
+    const to = bookId(edge.to.key);
+    if (!g.hasNode(from) || !g.hasNode(to)) continue;
+    // The arrow replaces whatever subject overlap had drawn between the two,
+    // so what the overlap said is kept beside it for the panel to quote.
+    const prior = g.edge(from, to);
+    const overlap = prior ? (g.getEdgeAttribute(prior, 'overlap') ?? g.getEdgeAttribute(prior, 'weight')) : null;
+    upsertEdge(g, from, to, 0.85, { influence: true, from, to, relation: edge.relation, overlap });
+    drawn += 1;
+  }
+
+  if (grown) weave(g);
+  if (drawn || grown) ctx.update(g, { grown });
+  return drawn;
+}
+
 /** What two nodes have in common, in words, for the details panel. */
 export function connectionBetween(g, a, b) {
   if (!g.hasNode(a) || !g.hasNode(b)) return [];
@@ -434,6 +501,7 @@ export async function buildBookMap(key, ctx) {
   // Wikidata's genres are a third opinion from a slower, busier service, so
   // the map is drawn from the catalogue first and lifted once they arrive.
   addGenreOverlay(g, ctx).catch(() => {});
+  addLineageOverlay(g, ctx, { seedId }).catch(() => {});
 
   return { graph: g, seedId, seed, seedLabel: seed.title, seedSubtitle: ol.byline(seed), subjects: picks };
 }
@@ -661,6 +729,7 @@ export async function buildSubjectMap(subjects, ctx) {
   ctx.update(g, { centerId: null });
 
   addGenreOverlay(g, ctx, { skipSeedPairs: false, maxLinks: 7 }).catch(() => {});
+  addLineageOverlay(g, ctx).catch(() => {});
 
   return {
     graph: g,
@@ -864,6 +933,7 @@ export async function buildCollectionMap(kind, qid, ctx) {
   // reads as common ground; what the overlay adds is the second genre two of
   // them share. On an award or theme map it adds the genres outright.
   addGenreOverlay(g, ctx, { skipSeedPairs: false, maxLinks: 7 }).catch(() => {});
+  addLineageOverlay(g, ctx).catch(() => {});
 
   return {
     graph: g,

@@ -379,5 +379,41 @@ await test('the first screen offers the way back to recent maps', async () => {
   assert.equal(JSON.parse(window.localStorage.getItem('subtext:recent')).length, 1);
 });
 
+await test('Wikidata’s book-to-book claims reach the map and the panel', async () => {
+  window.location.hash = '#book/OL1W';
+  await settle(5000);
+  const click = (el) => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  const dot = (title) =>
+    [...window.document.querySelectorAll('.nodes g.node')].find((n) => (n.getAttribute('aria-label') || '').startsWith(title));
+
+  // The sequel shares no subject with anything; the claim alone drew it, and
+  // the overview caught up with the map when it arrived.
+  assert.ok(dot('Doomsday Clock'), 'the sequel was not drawn');
+  assert.match(text(), /Arrows run from a book to one Wikidata records/);
+  assert.match(text(), /Doomsday Clock/);
+  assert.ok(window.document.querySelectorAll('.arrows path').length >= 2, 'no arrows on a map of books');
+
+  click(dot('Doomsday Clock'));
+  await settle(1500);
+  assert.match(text(), /Wikidata records that Doomsday Clock follows Watchmen\./);
+  assert.doesNotMatch(text(), /% subject overlap/);
+  assert.match(text(), /Comes from/);
+
+  // A book that was already on the map keeps what the catalogue said about it.
+  click(dot('V for Vendetta'));
+  await settle(1500);
+  assert.match(text(), /% subject overlap with Watchmen/);
+  assert.match(text(), /Wikidata records that V for Vendetta was inspired by Nineteen Eighty-Four\./);
+  const source = [...$('panel').querySelectorAll('.lineage .list-button')].find((b) => b.textContent.includes('Nineteen Eighty-Four'));
+  assert.ok(source, 'the inspiration is not listed under Lineage');
+  assert.match(source.textContent, /An inspiration/);
+
+  // The row leads to the book where it sits on this map.
+  click(source);
+  await settle(1500);
+  assert.match($('panel').querySelector('.panel-title').textContent, /Nineteen Eighty-Four/);
+  assert.match(text(), /Led to/);
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ', with failures above' : ''}\n`);
 process.exit(process.exitCode || 0);
