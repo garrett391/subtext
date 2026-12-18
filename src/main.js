@@ -79,6 +79,7 @@ const panel = createPanel($('panel'), {
   openSimilar,
   relatedTo,
   copyReadingList,
+  saveImage,
 });
 
 const search = createSearch($('search'), {
@@ -942,6 +943,73 @@ async function copyReadingList() {
   } catch {
     status.error('Your browser blocked the clipboard. Select the list in the panel and copy it by hand.');
   }
+}
+
+/**
+ * Saves the map as a picture: the whole of it, titled, with its sources named,
+ * for a slide or a handout or a message to someone who'd like it.
+ *
+ * The drawing is an SVG, and that is turned into a PNG because a PNG opens
+ * everywhere. If the browser won't rasterise it, the SVG is saved instead —
+ * the same picture in a form fewer things open.
+ */
+async function saveImage() {
+  if (!app.graph || !app.route) return;
+  const titles = titlesFor(app.route, app);
+  const svgText = view.snapshot({
+    title: titles.title,
+    subtitle: titles.subtitle || '',
+    credit: 'subtext · catalogue data from Open Library; genres, awards and influence from Wikidata',
+  });
+  if (!svgText) return;
+
+  const name = `subtext-${titles.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'map'}`;
+  const svgBlob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+  try {
+    download(await rasterize(svgBlob), `${name}.png`);
+    status.info('Saved the map as a picture.');
+  } catch {
+    download(svgBlob, `${name}.svg`);
+    status.info('Saved the map as an SVG; this browser wouldn’t make a PNG of it.');
+  }
+}
+
+function rasterize(svgBlob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(svgBlob);
+    const image = new Image();
+    const done = (fn, value) => {
+      URL.revokeObjectURL(url);
+      fn(value);
+    };
+    image.onload = () => {
+      try {
+        const scale = 2;
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth * scale;
+        canvas.height = image.naturalHeight * scale;
+        const context = canvas.getContext('2d');
+        context.scale(scale, scale);
+        context.drawImage(image, 0, 0);
+        canvas.toBlob((blob) => (blob ? done(resolve, blob) : done(reject, new Error('no image'))), 'image/png');
+      } catch (err) {
+        done(reject, err);
+      }
+    };
+    image.onerror = () => done(reject, new Error('the drawing would not load'));
+    image.src = url;
+  });
+}
+
+function download(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function orderedIds() {

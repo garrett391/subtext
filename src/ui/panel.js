@@ -137,6 +137,7 @@ export function createPanel(root, actions) {
         { class: 'actions' },
         map.action ? button(map.action.label, map.action.onClick) : null,
         button(map.copyLabel || 'Copy as a reading list', actions.copyReadingList),
+        button('Save as a picture', actions.saveImage),
       ),
       bridges.length
         ? h(
@@ -784,6 +785,7 @@ export function createPanel(root, actions) {
         'div',
         { class: 'actions' },
         button('Copy as a reading list', actions.copyReadingList),
+        button('Save as a picture', actions.saveImage),
         button('Clear the path', actions.clearPath),
       ),
     );

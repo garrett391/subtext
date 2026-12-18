@@ -315,5 +315,40 @@ await test('a map can be copied out as a reading list', async () => {
   assert.match($('status').textContent, /Copied/);
 });
 
+await test('a map can be saved as a picture that stands on its own', async () => {
+  // jsdom can't rasterise, which is the case the SVG fallback exists for.
+  globalThis.XMLSerializer = window.XMLSerializer;
+  globalThis.Image = class {
+    set src(_url) {
+      setTimeout(() => this.onerror?.(), 0);
+    }
+  };
+  const saved = [];
+  const realCreate = URL.createObjectURL;
+  URL.createObjectURL = (blob) => (saved.push(blob), 'blob:test');
+  URL.revokeObjectURL = () => {};
+  let filename = '';
+  window.HTMLAnchorElement.prototype.click = function () {
+    filename = this.download;
+  };
+
+  const button = [...$('panel').querySelectorAll('.button')].find((b) => b.textContent.includes('Save as a picture'));
+  assert.ok(button, 'no save button in the overview');
+  button.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await settle(200);
+  URL.createObjectURL = realCreate;
+
+  assert.equal(filename, 'subtext-books-beside-watchmen.svg');
+  const picture = await saved.at(-1).text();
+  assert.match(picture, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" width="1600"/);
+  assert.match(picture, />Books beside Watchmen<\/text>/);
+  assert.match(picture, />by Alan Moore<\/text>/);
+  assert.match(picture, /Open Library/);
+  const dots = window.document.querySelectorAll('.nodes g.node').length;
+  assert.equal(picture.match(/<circle[^>]*r="/g).length, dots * 3, 'not every dot made it into the picture');
+  assert.ok(!/tabindex|class=/.test(picture), 'the picture still leans on the page');
+  assert.match($('status').textContent, /Saved the map/);
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ', with failures above' : ''}\n`);
 process.exit(process.exitCode || 0);

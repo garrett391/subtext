@@ -614,6 +614,100 @@ export function createGraphView(container, handlers = {}) {
     return el && nodeLayer.node().contains(el) ? (d3.select(el).datum()?.id ?? null) : null;
   }
 
+  // ---------- A picture of the map ----------
+
+  // The map is drawn by the stylesheet as much as by this file, and a saved
+  // picture has no stylesheet. These are the properties the stylesheet sets on
+  // the drawing, copied onto each element so the file stands on its own.
+  const PAINT = [
+    'fill',
+    'fill-opacity',
+    'stroke',
+    'stroke-width',
+    'stroke-opacity',
+    'stroke-dasharray',
+    'stroke-linejoin',
+    'stroke-linecap',
+    'opacity',
+    'paint-order',
+    'font-family',
+    'font-size',
+    'font-weight',
+    'text-anchor',
+  ];
+  const escapeXml = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+  /**
+   * The whole map as a standalone SVG, whatever part of it is on screen: every
+   * dot, the labels and emphasis as they stand, under a title and over a line
+   * saying where the data came from. Returns null when there is nothing drawn.
+   */
+  function snapshot({ title = '', subtitle = '', credit = '' } = {}) {
+    if (!nodes.length) return null;
+
+    let x0 = Infinity;
+    let x1 = -Infinity;
+    let y0 = Infinity;
+    let y1 = -Infinity;
+    for (const n of nodes) {
+      x0 = Math.min(x0, n.x - n.r);
+      x1 = Math.max(x1, n.x + n.r);
+      y0 = Math.min(y0, n.y - n.r);
+      y1 = Math.max(y1, n.y + n.r);
+    }
+    // Labels hang below their dots and run wider than them.
+    x0 -= 90;
+    x1 += 90;
+    y0 -= 36;
+    y1 += 44;
+
+    const width = 1600;
+    const margin = 56;
+    const header = subtitle ? 150 : 118;
+    const footer = 64;
+    const k = Math.min(2.4, (width - margin * 2) / (x1 - x0), 1500 / (y1 - y0));
+    const mapHeight = (y1 - y0) * k;
+    const height = Math.round(header + mapHeight + footer);
+    const tx = (width - (x1 - x0) * k) / 2 - x0 * k;
+    const ty = header - y0 * k;
+
+    const drawing = root.node().cloneNode(true);
+    drawing.setAttribute('transform', `translate(${tx.toFixed(2)},${ty.toFixed(2)}) scale(${k.toFixed(4)})`);
+    const live = root.node().querySelectorAll('*');
+    const copy = drawing.querySelectorAll('*');
+    copy.forEach((el, i) => {
+      const style = getComputedStyle(live[i]);
+      const rules = [];
+      for (const prop of PAINT) {
+        const value = style.getPropertyValue(prop);
+        if (value) rules.push(`${prop}:${value}`);
+      }
+      if (rules.length) el.setAttribute('style', rules.join(';'));
+      for (const attr of ['class', 'tabindex', 'role', 'aria-label']) el.removeAttribute(attr);
+    });
+
+    const theme = getComputedStyle(container);
+    const colour = (name, fallback) => theme.getPropertyValue(name).trim() || fallback;
+    const ink = colour('--ink', '#100e15');
+    const paper = colour('--paper', '#efeae2');
+    const mist = colour('--mist', '#9b93a8');
+    const sans = "'Familjen Grotesk', ui-sans-serif, system-ui, sans-serif";
+    const serif = "'Newsreader', ui-serif, Georgia, 'Times New Roman', serif";
+
+    return (
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
+      `<rect width="${width}" height="${height}" fill="${ink}"/>` +
+      svg.select('defs').node().outerHTML +
+      new XMLSerializer().serializeToString(drawing) +
+      `<text x="${margin}" y="78" fill="${paper}" font-family="${escapeXml(serif)}" font-size="44" font-weight="500">${escapeXml(truncate(title, 64))}</text>` +
+      (subtitle
+        ? `<text x="${margin}" y="118" fill="${mist}" font-family="${escapeXml(serif)}" font-size="26">${escapeXml(truncate(subtitle, 90))}</text>`
+        : '') +
+      `<text x="${margin}" y="${height - 28}" fill="${mist}" font-family="${escapeXml(sans)}" font-size="20">${escapeXml(credit)}</text>` +
+      `</svg>`
+    );
+  }
+
   // ---------- Public ----------
 
   return {
@@ -625,6 +719,7 @@ export function createGraphView(container, handlers = {}) {
     reveal,
     focusDot,
     focusedId,
+    snapshot,
     zoomBy,
     nudge,
     clear() {
