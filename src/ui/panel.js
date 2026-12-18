@@ -164,7 +164,7 @@ export function createPanel(root, actions) {
         { class: 'hint help' },
         touch
           ? 'Tap a dot for details, and double-tap one to grow the map from it. Drag dots to rearrange, and pinch to zoom.'
-          : 'Select a dot for details. Double-click one to grow the map from it. Drag dots to rearrange, and scroll to zoom.',
+          : 'Select a dot for details. Double-click one to grow the map from it. Drag dots to rearrange, scroll to zoom, and use the arrow keys to walk from dot to dot.',
       ),
     );
   }

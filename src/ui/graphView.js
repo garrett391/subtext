@@ -545,12 +545,86 @@ export function createGraphView(container, handlers = {}) {
     run.call(zoom.scaleBy, factor);
   }
 
+  // ---------- Walking the map from the keyboard ----------
+
+  /**
+   * The dot an arrow key leads to: the nearest one lying in that direction.
+   * Distance off to the side counts for more than distance ahead, so Right
+   * prefers the dot that is actually to the right over a closer one that is
+   * mostly above. Anything more than about sixty degrees off the direction
+   * isn't that way at all, and is left for another key.
+   */
+  function toward(id, dx, dy) {
+    const from = byId.get(id);
+    if (!from) return null;
+    let best = null;
+    let bestCost = Infinity;
+    for (const node of nodes) {
+      if (node === from) continue;
+      const vx = node.x - from.x;
+      const vy = node.y - from.y;
+      const ahead = vx * dx + vy * dy;
+      const aside = Math.abs(vx * dy - vy * dx);
+      if (ahead <= 0 || aside > ahead * 1.8) continue;
+      const cost = ahead + aside * 2;
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = node;
+      }
+    }
+    return best?.id ?? null;
+  }
+
+  /** Where a walk starts when nothing is selected: the dot nearest the middle of what's showing. */
+  function nearestToCenter() {
+    const { cx, cy } = viewport();
+    const [x, y] = transform.invert([cx, cy]);
+    let best = null;
+    let bestDist = Infinity;
+    for (const node of nodes) {
+      const dist = (node.x - x) ** 2 + (node.y - y) ** 2;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = node;
+      }
+    }
+    return best?.id ?? null;
+  }
+
+  /** Pans to a dot only if it has wandered out of the visible part of the map. */
+  function reveal(id) {
+    const node = byId.get(id);
+    if (!node) return;
+    const { w, h, cx, cy } = viewport();
+    const [sx, sy] = transform.apply([node.x, node.y]);
+    const margin = 48;
+    if (Math.abs(sx - cx) > w / 2 - margin || Math.abs(sy - cy) > h / 2 - margin) focusNode(id);
+  }
+
+  /** Moves keyboard focus to a dot, so Enter, Tab and screen readers follow the walk. */
+  function focusDot(id) {
+    nodeSel
+      .filter((d) => d.id === id)
+      .node()
+      ?.focus({ preventScroll: true });
+  }
+
+  function focusedId() {
+    const el = document.activeElement;
+    return el && nodeLayer.node().contains(el) ? (d3.select(el).datum()?.id ?? null) : null;
+  }
+
   // ---------- Public ----------
 
   return {
     setGraph,
     fit,
     focusNode,
+    toward,
+    nearestToCenter,
+    reveal,
+    focusDot,
+    focusedId,
     zoomBy,
     nudge,
     clear() {

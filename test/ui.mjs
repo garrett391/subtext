@@ -76,6 +76,45 @@ await test('selecting a dot shows the book, its subjects and its neighbours', as
   assert.ok([...$('panel').querySelectorAll('.themes .tag')].some((b) => b.textContent === 'vigilantism'), 'the theme pill is missing');
 });
 
+await test('arrow keys walk the map from dot to dot', async () => {
+  const doc = window.document;
+  const press = (key) => doc.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  const nodes = [...doc.querySelectorAll('.nodes g.node')];
+  const start = nodes.find((n) => (n.getAttribute('aria-label') || '').includes('Dark Knight'));
+  const at = (el) => {
+    const d = el.__data__;
+    return [d.x, d.y];
+  };
+
+  // Every direction either leads somewhere that really is that way, or nowhere.
+  const [x0, y0] = at(start);
+  let moved = 0;
+  for (const [key, dx, dy] of [['ArrowRight', 1, 0], ['ArrowLeft', -1, 0], ['ArrowDown', 0, 1], ['ArrowUp', 0, -1]]) {
+    start.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    start.focus();
+    press(key);
+    const landed = doc.activeElement;
+    if (landed === start) continue;
+    moved += 1;
+    assert.ok(landed.matches('g.node'), `${key} moved focus off the map`);
+    const [x, y] = at(landed);
+    assert.ok((x - x0) * dx + (y - y0) * dy > 0, `${key} went the wrong way`);
+    const title = landed.__data__.label;
+    assert.ok(text().includes(title), `${key} focused ${title} without opening it`);
+  }
+  assert.ok(moved >= 2, 'the arrows led nowhere');
+
+  // In the search box the arrows belong to the suggestions, not the map.
+  const before = text();
+  $('search').querySelector('input').focus();
+  press('ArrowRight');
+  assert.equal(text(), before);
+
+  $('search').querySelector('input').blur();
+  start.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await settle(2500);
+});
+
 await test('a genre on the panel opens a map of everything filed under it', async () => {
   const link = [...$('panel').querySelectorAll('.genres .tag')].find((b) => b.textContent === 'superhero fiction');
   assert.ok(link, 'the genre pill is missing');

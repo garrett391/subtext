@@ -997,8 +997,42 @@ function initChrome() {
       search.focus();
     } else if (event.key === 'Escape' && !typing && !document.querySelector('dialog[open]')) {
       clearSelection();
+    } else if (ARROWS[event.key]) {
+      if (walk(event)) event.preventDefault();
     }
   });
+}
+
+const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+
+/**
+ * Arrow keys walk the map: each press moves to the nearest dot in that
+ * direction and opens it, the way a click would. The first press, with nothing
+ * selected, lands on the dot in the middle of the screen.
+ *
+ * It only listens while the keyboard is on the map or nowhere in particular —
+ * in the panel or the search box, arrows keep their usual jobs. While a path's
+ * far end is being picked, the walk moves the highlight without choosing, and
+ * Enter makes the choice.
+ */
+function walk(event) {
+  if (!app.graph || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+  if (document.querySelector('dialog[open]')) return false;
+  const active = document.activeElement;
+  const onMap = !active || active === document.body || $('map').contains(active);
+  if (!onMap) return false;
+
+  const current = view.focusedId() || app.selectedId;
+  const [dx, dy] = ARROWS[event.key];
+  const next = current && app.graph.hasNode(current) ? view.toward(current, dx, dy) : view.nearestToCenter();
+  // At the edge of the map there is nowhere further to go; the key is still
+  // swallowed so the page doesn't scroll instead.
+  if (!next) return true;
+
+  view.focusDot(next);
+  view.reveal(next);
+  if (!app.pathFrom) selectNode(next);
+  return true;
 }
 
 /**

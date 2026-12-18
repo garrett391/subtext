@@ -31,7 +31,7 @@ Open <http://127.0.0.1:5173>.
 - The overview panel lists everything on the map, ranked by closeness to your starting point. Tap a row to go to that dot.
 - **Copy as a reading list** puts the whole map on the clipboard as a numbered list with Open Library links — a map is already a ranked list of things to read, so it may as well be able to become a handout.
 - On a phone, the details panel is a bottom sheet. Drag the grip at its top to resize it, or tap the grip to collapse it down to the grip alone and get nearly the whole screen for the map. It rests at three heights: peek, half, and full.
-- Press `/` to jump to search and `Esc` to clear a selection. The browser's back button works, and every map has its own URL you can bookmark.
+- Press `/` to jump to search and `Esc` to clear a selection. The arrow keys walk the map, opening the nearest dot in that direction. The browser's back button works, and every map has its own URL you can bookmark.
 
 ### Influence
 
