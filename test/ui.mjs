@@ -350,5 +350,34 @@ await test('a map can be saved as a picture that stands on its own', async () =>
   assert.match($('status').textContent, /Saved the map/);
 });
 
+await test('the first screen offers the way back to recent maps', async () => {
+  window.location.hash = '#author/OL2A';
+  await settle(4000);
+  const second = $('map-title').textContent;
+  window.location.hash = '#book/OL1W';
+  await settle(4000);
+  window.location.hash = '';
+  await settle(200);
+
+  assert.equal($('recent').hidden, false);
+  const links = [...$('recent').querySelectorAll('a')];
+  assert.ok(links.length >= 2 && links.length <= 4, `${links.length} recent maps listed`);
+  // Newest first, each map once however often it was opened.
+  assert.equal(links[0].textContent, 'Books beside Watchmen');
+  assert.equal(links[0].getAttribute('href'), '#book/OL1W');
+  assert.equal(links[1].textContent, second);
+  assert.equal(new Set(links.map((a) => a.getAttribute('href'))).size, links.length);
+
+  // Clearing what's saved forgets them too.
+  $('about-button').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  const clear = [...window.document.querySelectorAll('dialog .button')].find((b) => b.textContent.includes('Clear saved results'));
+  clear.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await settle(200);
+  window.document.querySelector('dialog').close();
+  window.location.hash = '#book/OL1W';
+  await settle(4000);
+  assert.equal(JSON.parse(window.localStorage.getItem('subtext:recent')).length, 1);
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ', with failures above' : ''}\n`);
 process.exit(process.exitCode || 0);

@@ -32,6 +32,7 @@ Open <http://127.0.0.1:5173>.
 - **Copy as a reading list** puts the whole map on the clipboard as a numbered list with Open Library links — a map is already a ranked list of things to read, so it may as well be able to become a handout.
 - On a phone, the details panel is a bottom sheet. Drag the grip at its top to resize it, or tap the grip to collapse it down to the grip alone and get nearly the whole screen for the map. It rests at three heights: peek, half, and full.
 - **Save as a picture** on a map's overview downloads the whole map as a titled PNG, with its sources named, for a slide or a handout.
+- The first screen lists the last few maps you drew, newest first, so you can pick up where you left off. They're kept in your browser only.
 - Press `/` to jump to search and `Esc` to clear a selection. The arrow keys walk the map, opening the nearest dot in that direction. The browser's back button works, and every map has its own URL you can bookmark.
 
 ### Influence

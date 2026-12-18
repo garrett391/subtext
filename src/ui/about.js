@@ -1,4 +1,5 @@
 import { clearCache } from '../api/cache.js';
+import { forgetMaps } from './recent.js';
 import { h, icons } from './dom.js';
 
 /**
@@ -23,6 +24,7 @@ export function createAbout() {
         onClick: async () => {
           clearButton.disabled = true;
           await clearCache();
+          forgetMaps();
           clearButton.textContent = 'Saved results cleared';
           clearButton.disabled = false;
         },
@@ -72,7 +74,7 @@ export function createAbout() {
         h('h3', { text: 'Saved results' }),
         h('p', {
           class: 'hint',
-          text: 'Answers are kept in this browser for a week, so maps you have already opened come back instantly and three free services aren’t asked the same question twice. Nothing leaves your machine.',
+          text: 'Answers are kept in this browser for a week, so maps you have already opened come back instantly and three free services aren’t asked the same question twice. The first screen also lists the last few maps you drew. Nothing leaves your machine, and clearing forgets both.',
         }),
         clearButton,
       ),

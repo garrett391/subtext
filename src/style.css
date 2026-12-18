@@ -1080,6 +1080,47 @@ body:has(#controls[hidden]) .status {
   font-size: 13px;
 }
 
+.recent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 16px;
+  max-width: 430px;
+  /* Two lines and no more: the first screen is one screen. */
+  max-height: 54px;
+  overflow: hidden;
+  margin-top: 18px;
+  padding: 0 4px;
+  line-height: 24px;
+}
+
+.recent-label {
+  color: var(--faint);
+  font-size: 13px;
+}
+
+.recent-link {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--mist);
+  font-family: var(--serif);
+  font-size: 15px;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-link[hidden] {
+  display: none;
+}
+
+.recent-link:hover {
+  color: var(--paper);
+  text-decoration-color: var(--line-focus);
+}
+
 .empty-art {
   width: 400px;
   height: 400px;

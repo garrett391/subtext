@@ -29,6 +29,7 @@ import { createAbout } from './ui/about.js';
 import { createSheet } from './ui/sheet.js';
 import { icons, formatList, formatYear, titleCaseSubject } from './ui/dom.js';
 import { createSpectrum } from './graph/color.js';
+import { rememberMap, renderRecent } from './ui/recent.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -407,7 +408,9 @@ async function load(incoming) {
       converted: result.converted || [],
       collection: result.collection || null,
     });
-    setTitles(titlesFor(app.route, result));
+    const titles = titlesFor(app.route, result);
+    setTitles(titles);
+    rememberMap(routeToHash(app.route), titles.title);
 
     if (app.route.type === 'path') {
       view.setGraph(result.graph, { fresh: false, centerId: null });
@@ -475,6 +478,7 @@ function showEmpty({ keepStatus = false } = {}) {
   panel.hide();
   search.setSubjects([]);
   $('empty').hidden = false;
+  renderRecent($('recent'));
   $('controls').hidden = true;
   $('crumb').hidden = true;
   document.title = 'Subtext';
