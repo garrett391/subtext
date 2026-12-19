@@ -137,6 +137,20 @@ const WORKS = [
     subjects: ['Pirates', 'Sea stories'],
     pages: 64,
   },
+  // Books only the description index reaches: each is filed under a heading
+  // of its own, so no subject search brings it onto a map, but its
+  // description reads like Watchmen's.
+  ...['Swamp Thing', 'Kingdom Come', 'Marvels', 'Astro City', 'Planetary', 'The Authority', 'Miracleman', 'Top Ten'].map(
+    (title, i) => ({
+      key: `OL${13 + i}W`,
+      title,
+      author: [`OL${11 + i}A`, `Writer ${i + 1}`],
+      year: 1990 + i,
+      editions: 5 + i,
+      subjects: [`Index-only heading ${i + 1}`],
+      pages: 200,
+    }),
+  ),
 ];
 
 // Wikidata's book-to-book claims, earlier work first: Orwell's novel as an
@@ -288,7 +302,31 @@ const asDoc = (work) => ({
 const hasSubject = (work, subject) =>
   work.subjects.some((s) => s.toLowerCase() === String(subject).toLowerCase());
 
-export const calls = { openLibrary: [], sparql: 0, wikipedia: 0 };
+export const calls = { openLibrary: [], sparql: 0, wikipedia: 0, embeddings: [] };
+
+// The description index's static files, by path under `embeddings/`. Empty
+// means the site has none, which is how every test before the index's own
+// runs: each file asked for is a 404.
+const embeddingFiles = new Map();
+
+/** Serves a set of index files (see embeddings-fixture.mjs), or none with no argument. */
+export function serveEmbeddings(files = new Map()) {
+  embeddingFiles.clear();
+  for (const [path, body] of files) embeddingFiles.set(path, body);
+}
+
+function embeddingResponse(path, search = '') {
+  calls.embeddings.push(path + search);
+  if (!embeddingFiles.has(path)) return Promise.resolve({ ok: false, status: 404, json: () => Promise.reject(new Error('404')) });
+  const body = embeddingFiles.get(path);
+  return Promise.resolve({
+    ok: true,
+    status: 200,
+    json: () => Promise.resolve(body instanceof Uint8Array ? JSON.parse(new TextDecoder().decode(body)) : structuredClone(body)),
+    // A fresh copy each time, as a real response would be.
+    arrayBuffer: () => Promise.resolve(body instanceof Uint8Array ? body.slice().buffer : new TextEncoder().encode(JSON.stringify(body)).buffer),
+  });
+}
 
 function json(body) {
   return Promise.resolve({
@@ -302,9 +340,14 @@ export function installFakeNetwork() {
   calls.openLibrary = [];
   calls.sparql = 0;
   calls.wikipedia = 0;
+  calls.embeddings = [];
 
   globalThis.fetch = (input) => {
     const url = new URL(String(input));
+
+    // The site's own static files, wherever it is served from.
+    const embedding = /\/embeddings\/(.+)$/.exec(url.pathname);
+    if (embedding) return embeddingResponse(embedding[1], url.search);
 
     // Wikipedia's summary endpoint: the article's lead, or a 404.
     if (url.hostname === 'en.wikipedia.org') {

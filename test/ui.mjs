@@ -551,5 +551,114 @@ await test("this week's trending list is a starting map, and dots can be sized b
   assert.equal($('legend-text').textContent, 'Closer colours, closer subjects');
 });
 
+console.log('\nDescription index');
+
+const click = (el) => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+const dotFor = (title) =>
+  [...window.document.querySelectorAll('.nodes g.node')].find((n) => (n.getAttribute('aria-label') || '').startsWith(title));
+const likeButton = () => [...$('panel').querySelectorAll('button')].find((b) => b.textContent === 'Map books described like this');
+
+await test('without the index files, nothing about the description index shows', async () => {
+  window.location.hash = '#book/OL1W';
+  await settle(4000);
+  assert.doesNotMatch(text(), /description index/);
+  click(dotFor('V for Vendetta'));
+  await settle(1500);
+  assert.ok(likeButton(), 'the button should be there to be revealed');
+  assert.equal(likeButton().hidden, true, 'offered a map the index cannot draw');
+  assert.doesNotMatch(text(), /described differently|descriptions read alike/);
+});
+
+// From here on the site has a description index: the test fixture, in the
+// real format. The app's module is the one main.js loaded, so forgetting what
+// it learned while the files were missing is one call.
+const { serveEmbeddings } = await import('./harness.mjs');
+const { buildEmbeddingFixture } = await import('./embeddings-fixture.mjs');
+const embeddings = await import('../src/api/embeddings.js');
+serveEmbeddings(buildEmbeddingFixture());
+embeddings.configureEmbeddings();
+
+await test('a book map explains what the descriptions did to each link', async () => {
+  window.location.hash = '';
+  await settle(300);
+  window.location.hash = '#book/OL1W';
+  await settle(5000);
+  // Books no subject reaches, brought by their descriptions, and said so.
+  assert.ok(dotFor('Astro City') || dotFor('Swamp Thing'), 'no described-alike guest was drawn');
+  assert.match(text(), /because their Open Library descriptions and subjects read like it/);
+
+  click(dotFor('V for Vendetta'));
+  await settle(1500);
+  assert.match(text(), /% subject overlap with Watchmen/);
+  assert.match(text(), /Catalogued alike, described differently/);
+
+  click(dotFor('Nineteen Eighty-Four'));
+  await settle(1500);
+  assert.match(text(), /Their Open Library descriptions and subjects, read together, come out alike, which draws them closer/);
+  assert.equal(likeButton().hidden, false, 'a book in the index should offer its map');
+
+  // A book the index doesn't cover gets the catalogue's account alone, and no button.
+  click(dotFor('Jimmy Corrigan'));
+  await settle(1500);
+  assert.match(text(), /% subject overlap with Watchmen/);
+  assert.doesNotMatch(text(), /described differently|descriptions read alike/);
+  assert.equal(likeButton().hidden, true);
+
+  const guest = dotFor('Astro City') || dotFor('Swamp Thing');
+  click(guest);
+  await settle(1500);
+  assert.match(text(), /description and subjects, read together, come out like Watchmen’s \(\d+% alike\), though the two share few subject headings; the description index brought it here/);
+  assert.doesNotMatch(text(), /% subject overlap/);
+});
+
+await test('the panel button opens a map of books described like it', async () => {
+  click(dotFor('The Dark Knight Returns'));
+  await settle(1500);
+  click(likeButton());
+  await settle(4000);
+  assert.equal(window.location.hash, '#like/OL5W');
+  assert.equal($('map-title').textContent, 'Books described like The Dark Knight Returns');
+  assert.match(text(), /from the description index/);
+  assert.match(text(), /chosen without a search\. Each is then read from Open Library/);
+  assert.match(text(), /Most alike first/);
+  assert.match(text(), /\d+% alike/);
+  assert.equal($('size').querySelector('[data-size="match"]').textContent, 'Alike');
+
+  // The list reads most alike first.
+  const subs = [...$('panel').querySelectorAll('.link-list .list-sub')]
+    .map((el) => /^(\d+)% alike$/.exec(el.textContent))
+    .filter(Boolean)
+    .map((m) => Number(m[1]));
+  assert.ok(subs.length > 5, `only ${subs.length} rows`);
+  for (let i = 1; i < subs.length; i++) assert.ok(subs[i - 1] >= subs[i], `the list is out of order: ${subs}`);
+
+  click(dotFor('Watchmen'));
+  await settle(1500);
+  assert.match(text(), /Read with its subjects, its Open Library description comes out \d+% like The Dark Knight Returns’s\./);
+  // The seed of this map doesn't offer the map it's already on.
+  click(dotFor('The Dark Knight Returns'));
+  await settle(1500);
+  assert.match(text(), /This map starts from this book/);
+  assert.equal(likeButton().hidden, true);
+});
+
+await test('a described-like map of a book outside the index says so kindly', async () => {
+  window.location.hash = '#like/OL9W';
+  await settle(3000);
+  assert.match($('status').textContent, /isn't in the description index\. It covers 18 well-known works/);
+  assert.equal($('empty').hidden, false);
+});
+
+await test('the about dialog explains the description index and what this copy carries', async () => {
+  click($('about-button'));
+  await settle(300);
+  const dialog = window.document.querySelector('dialog.settings');
+  assert.match(dialog.textContent, /The description index/);
+  assert.match(dialog.textContent, /never runs a model, and nothing about what you look at is sent anywhere/);
+  assert.match(dialog.textContent, /npm run embeddings/);
+  assert.match(dialog.textContent, /carries 18 books in it, built on 2026-12-01/);
+  dialog.close();
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ', with failures above' : ''}\n`);
 process.exit(process.exitCode || 0);

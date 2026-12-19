@@ -9,6 +9,7 @@ import {
   buildInfluenceMap,
   buildPathMap,
   buildTrendingMap,
+  buildLikeMap,
   expandNode,
   attachNode,
   relatedBooks,
@@ -20,8 +21,10 @@ import {
   EmptyMapError,
   PathNotFoundError,
   PATH_BUDGET,
+  mapEmbedWeight,
 } from './graph/build.js';
 import { analyze, smoothestPath, farthestFrom, hopsBetween } from './graph/analysis.js';
+import { inIndex, calibratedAt } from './api/embeddings.js';
 import { createGraphView } from './ui/graphView.js';
 import { createSearch } from './ui/search.js';
 import { createPanel } from './ui/panel.js';
@@ -86,6 +89,8 @@ const panel = createPanel($('panel'), {
   relatedTo,
   copyReadingList,
   saveImage,
+  openLike,
+  describedLike,
 });
 
 const search = createSearch($('search'), {
@@ -149,6 +154,7 @@ function routeToHash(route) {
     return route.qid ? `#${route.type}/${route.qid}` : `#${route.type}/q/${enc(route.query)}`;
   }
   if (route.type === 'trending') return '#trending';
+  if (route.type === 'like') return `#like/${route.key}`;
   return `#subject/${route.subjects.map(enc).join('/')}`;
 }
 
@@ -194,6 +200,7 @@ function hashToRoute(hash) {
     return null;
   }
   if (parts[0] === 'trending') return { type: 'trending' };
+  if (parts[0] === 'like') return WORK_ID.test(parts[1] || '') ? { type: 'like', key: parts[1] } : null;
   if (parts[0] === 'subject') {
     const subjects = parts.slice(1).filter(Boolean);
     if (subjects.length) return { type: 'subject', subjects };
@@ -221,6 +228,20 @@ $('back').addEventListener('click', () => history.back());
 function openBook(key, title) {
   if (WORK_ID.test(key || '')) navigate({ type: 'book', key });
   else if (title) navigate({ type: 'book', query: { title } });
+}
+
+/** The books whose descriptions read like this one's, from the description index. */
+function openLike(key) {
+  if (WORK_ID.test(key || '')) navigate({ type: 'like', key });
+}
+
+/**
+ * Whether a book can have a "described like" map: it has to be in the
+ * description index, and not already the map's own seed.
+ */
+function describedLike(node) {
+  if (app.route?.type === 'like' && node.seed) return Promise.resolve(false);
+  return inIndex(node.key);
 }
 
 function openAuthor(key, name) {
@@ -293,6 +314,12 @@ function titlesFor(route, result = {}) {
       subtitle: result.seedSubtitle ? `by ${result.seedSubtitle}` : null,
     };
   }
+  if (route.type === 'like') {
+    return {
+      title: `Books described like ${result.seedLabel || 'this one'}`,
+      subtitle: result.seedSubtitle ? `by ${result.seedSubtitle}` : null,
+    };
+  }
   if (route.type === 'author') return { title: `Writers near ${result.seedLabel || route.query || 'this one'}` };
   if (route.type === 'influence') return { title: `Influence around ${result.seedLabel || route.query || 'this writer'}` };
   if (route.type === 'path') return { title: `From ${result.fromLabel || 'one book'} to ${result.toLabel || 'another'}` };
@@ -353,6 +380,7 @@ async function load(incoming) {
     counts: [],
     collection: null,
     trending: null,
+    like: null,
     settled: false,
     nodeKind: incoming.type === 'author' || incoming.type === 'influence' ? 'author' : 'book',
   });
@@ -415,6 +443,7 @@ async function load(incoming) {
       result = await buildPathMap(route.from, route.to, ctx, { budget: route.budget || PATH_BUDGET.default });
     } else if (isCollection(route.type)) result = await buildCollectionMap(route.type, route.qid, ctx);
     else if (route.type === 'trending') result = await buildTrendingMap(ctx);
+    else if (route.type === 'like') result = await buildLikeMap(route.key, ctx);
     else result = await buildSubjectMap(route.subjects, ctx);
     ctx.check();
 
@@ -427,6 +456,7 @@ async function load(incoming) {
       converted: result.converted || [],
       collection: result.collection || null,
       trending: result.trending || null,
+      like: result.like || null,
     });
     const titles = titlesFor(app.route, result);
     setTitles(titles);
@@ -516,14 +546,62 @@ const subOf = (id) => {
 };
 const percent = (w) => `${Math.round(w * 100)}%`;
 
-function seedWeight(id) {
+function seedEdge(id) {
   if (!app.seedId || id === app.seedId || !app.graph.hasNode(app.seedId)) return null;
   const edge = app.graph.edge(id, app.seedId);
-  if (!edge) return null;
-  // A lineage arrow carries its own weight; what the subjects said, if they
-  // said anything, was set aside next to it.
-  const attrs = app.graph.getEdgeAttributes(edge);
-  return attrs.relation ? (attrs.overlap ?? null) : attrs.weight;
+  return edge ? app.graph.getEdgeAttributes(edge) : null;
+}
+
+/**
+ * How strongly the catalogue links a dot to the seed. A lineage arrow carries
+ * its own weight; what the subjects said, if they said anything, was set aside
+ * next to it. Whatever the description index added or took away is explained
+ * on its own, so it's taken back out here, and a link that only the index
+ * drew isn't a catalogue link at all.
+ */
+function seedWeight(id) {
+  const attrs = seedEdge(id);
+  if (!attrs || attrs.describedOnly) return null;
+  const weight = attrs.relation ? (attrs.overlap ?? null) : attrs.weight;
+  if (weight == null) return null;
+  return attrs.describedDelta ? Math.max(0, weight - attrs.describedDelta) : weight;
+}
+
+/** How alike the description index says a dot and the seed read, or null if it doesn't know. */
+const describedWeight = (id) => seedEdge(id)?.described ?? null;
+
+// How far the description has to move a link before the panel mentions it:
+// a tenth, enough to show in the percentage beside it.
+const DESCRIBED_NOTE = 0.1;
+// And what the sentence claims has to be true of the descriptions themselves,
+// not only of the move, which also depends on how much the subjects said.
+// Measured as a share of the way from a random pair to a closest neighbour
+// (see `calibratedAt`): on the index as built, only about one random pair in a
+// hundred reads past 0.6, and one in ten past 0.3.
+const READ_ALIKE = 0.6;
+const LITTLE_IN_COMMON = 0.3;
+
+/** What the description index did to a link with the seed, in words, when it did enough to matter. */
+function describedLine(id) {
+  const edge = seedEdge(id);
+  const delta = edge?.describedDelta;
+  const alike = edge?.described;
+  const [high, low] = [calibratedAt(READ_ALIKE), calibratedAt(LITTLE_IN_COMMON)];
+  if (delta == null || alike == null || high == null) return '';
+  if (delta > DESCRIBED_NOTE && alike >= high) {
+    return ' Their Open Library descriptions and subjects, read together, come out alike, which draws them closer.';
+  }
+  if (delta < -DESCRIBED_NOTE && alike <= low) {
+    return ' Catalogued alike, described differently: read as a whole, their Open Library descriptions have little in common, which sets them further apart.';
+  }
+  return '';
+}
+
+/** Why a book the description index brought onto a book's map is here at all. */
+function describedGuestLine(id) {
+  const alike = describedWeight(id);
+  const strength = alike == null ? '' : ` (${percent(alike)} alike)`;
+  return `Its Open Library description and subjects, read together, come out like ${app.seedLabel}’s${strength}, though the two share few subject headings; the description index brought it here.`;
 }
 
 const LINEAGE_PHRASE = {
@@ -623,21 +701,37 @@ function relationText(id, node) {
   if (app.route.type === 'path') return pathRelation(id, node);
   if (app.route.type === 'influence') return influenceRelation(id, node);
   const lineage = lineageLines(id).join(' ');
+  // A book that is only here because of its description says so first.
+  if (node.describedGuest && !node.seed && seedWeight(id) == null) {
+    return [describedGuestLine(id), lineage].filter(Boolean).join(' ');
+  }
   const catalogue = catalogueRelation(id, node);
   // A book that is only here because of its lineage has nothing else to say.
   if (lineage && node.lineage && !node.seed && seedWeight(id) == null) return lineage;
   return [catalogue, lineage].filter(Boolean).join(' ') || null;
 }
 
+/** On a "described like" map, how alike the descriptions are comes first, then what the catalogue says. */
+function likeRelation(id) {
+  const alike = describedWeight(id);
+  const w = seedWeight(id);
+  const parts = [];
+  if (alike != null) parts.push(`Read with its subjects, its Open Library description comes out ${percent(alike)} like ${app.seedLabel}’s.`);
+  if (w != null && w >= 0.05) parts.push(`${percent(w)} subject overlap.${sharedLine(id)}`);
+  else if (alike != null) parts.push('The catalogue files them under different subjects.');
+  return parts.join(' ') || null;
+}
+
 function catalogueRelation(id, node) {
   if (node.seed) {
-    return app.route.type === 'book' ? 'This map starts from this book.' : 'This map starts from this writer.';
+    return app.route.type === 'book' || app.route.type === 'like' ? 'This map starts from this book.' : 'This map starts from this writer.';
   }
+  if (app.route.type === 'like') return likeRelation(id);
   if (app.route.type === 'subject') return subjectMatch(node);
   if (isCollection(app.route.type)) return collectionMatch(node);
   if (app.route.type === 'trending') return node.trending ? `Number ${node.trending} on Open Library’s trending list this week.` : null;
   const w = seedWeight(id);
-  if (w != null) return `${percent(w)} subject overlap with ${app.seedLabel}.${sharedLine(id)}`;
+  if (w != null) return `${percent(w)} subject overlap with ${app.seedLabel}.${sharedLine(id)}${describedLine(id)}`;
   const hops = app.seedId ? hopsBetween(app.graph, app.seedId, id) : null;
   return hops ? `${hops} steps from ${app.seedLabel}.` : null;
 }
@@ -652,9 +746,13 @@ function describe(d) {
     note = d.awarded ? `${app.seedLabel}, ${formatYear(d.awarded)}` : d.year ? `First published ${d.year}` : null;
   } else if (app.route?.type === 'trending') {
     note = d.trending ? `Number ${d.trending} trending this week` : null;
+  } else if (app.route?.type === 'like') {
+    const alike = describedWeight(d.id);
+    if (alike != null) note = `Descriptions ${percent(alike)} alike`;
   } else {
     const w = seedWeight(d.id);
     if (w != null) note = `${percent(w)} subject overlap with ${app.seedLabel}`;
+    else if (d.describedGuest) note = `Described like ${app.seedLabel}`;
   }
   // When the dots are sized by a count, the count is what the size means.
   const counted = countLine(d);
@@ -708,6 +806,7 @@ function matchLabel() {
   const type = app.route?.type;
   if (isCollection(type)) return 'Fame';
   if (type === 'trending') return 'Rank';
+  if (type === 'like') return 'Alike';
   return 'Match';
 }
 
@@ -728,7 +827,9 @@ function updateSizeControl() {
         ? 'Bigger dots, more readers on Open Library'
         : mode === 'taught'
           ? 'Bigger dots, on more syllabi'
-          : 'Closer colours, closer subjects';
+          : app.route?.type === 'like'
+            ? 'Closer colours, closer descriptions'
+            : 'Closer colours, closer subjects';
 }
 
 // ---------- Panel states ----------
@@ -756,6 +857,10 @@ function overviewNote() {
     const which = drawn < listed ? ` The ${drawn} with a record to draw are here.` : '';
     return `The books Open Library readers logged most this week.${which} ${sizeNote('Bigger dots are higher on the list.')} Lines join books catalogued alike.${lineageNote()}`;
   }
+  if (app.route.type === 'like') {
+    const { drawn = 0 } = app.like || {};
+    return `The ${drawn} books whose Open Library descriptions and subjects read most like ${app.seedLabel}’s, from the description index: numbers worked out ahead of time with an open language model and shipped with this site, so these books were chosen without a search. Each is then read from Open Library like the books on any other map. ${sizeNote('Bigger dots read more alike.')} Lines join books described or catalogued alike, with the description counting for most.${lineageNote()}`;
+  }
   if (app.route.type === 'influence') {
     return 'Arrows run from the writer who influenced to the writer who was influenced. Earlier generations sit to the left. These are editorial claims on Wikidata, not measurements — read them as arguments.';
   }
@@ -765,7 +870,14 @@ function overviewNote() {
       : 'No route connected these two. The map shows both ends and their nearest neighbours.';
   }
   const lines = 'Lines join things catalogued under the same specific subjects. The more unusual the subject, the stronger the line.';
-  return `${app.sizeMode === 'match' ? '' : `${sizeNote('')} `}${lines}${lineageNote()}`;
+  return `${app.sizeMode === 'match' ? '' : `${sizeNote('')} `}${lines}${lineageNote()}${describedNote()}`;
+}
+
+/** Books brought onto a book's map by their descriptions alone need a word too. */
+function describedNote() {
+  return app.graph.someNode((_id, attrs) => attrs.describedGuest)
+    ? ` A few books share little in the catalogue with ${app.seedLabel} but are here because their Open Library descriptions and subjects read like it, by the description index.`
+    : '';
 }
 
 /** What dot size means, when a count has taken over from the map's own measure. */
@@ -815,9 +927,13 @@ function rankedList() {
       sub = app.route.subjects.length > 1 && attrs.matches ? `${attrs.matches} of ${app.route.subjects.length}` : sub;
     } else if (app.route.type === 'trending') {
       if (attrs.trending) sub = `#${attrs.trending}${sub ? ` · ${sub}` : ''}`;
+    } else if (app.route.type === 'like') {
+      const alike = describedWeight(id);
+      if (alike != null) sub = `${percent(alike)} alike`;
     } else if (app.route.type !== 'influence') {
       const w = seedWeight(id);
       if (w != null) sub = percent(w);
+      else if (attrs.describedGuest) sub = 'Described alike';
     }
     rows.push({ id, label: attrs.label, sub, score: attrs.score ?? 0 });
   });
@@ -843,6 +959,7 @@ function rankedList() {
     award: dated ? 'In the order they won.' : fame,
     influence: 'The writers the most lines run through, first.',
     trending: 'In the order they’re trending.',
+    like: `Most alike first: how closely each description reads like ${app.seedLabel}’s. Tap one to go to it.`,
   };
   return {
     everyone: rows,
@@ -930,12 +1047,19 @@ function locate(item) {
 
 function relatedTo(node) {
   const token = app.token;
-  return relatedBooks(node, {
-    check() {
-      if (token !== app.token) throw new StaleError();
+  // The list weighs descriptions the way this map does, so a book added from
+  // it is linked on the same terms as the books already there.
+  const embedWeight = app.graph ? mapEmbedWeight(app.graph) : undefined;
+  return relatedBooks(
+    node,
+    {
+      check() {
+        if (token !== app.token) throw new StaleError();
+      },
+      progress() {},
     },
-    progress() {},
-  });
+    { embedWeight },
+  );
 }
 
 // Rows already on the map jump there; the rest get added next to the thing they
@@ -1086,7 +1210,10 @@ async function copyReadingList() {
   const titles = titlesFor(app.route, app);
   const ids = app.pathShown && app.path ? app.path : orderedIds();
 
-  const lines = [titles.title, 'Mapped with Subtext. Catalogue data from Open Library; genres, awards and influence from Wikidata.', ''];
+  const credit = app.route.type === 'like'
+    ? 'Mapped with Subtext. Catalogue data and descriptions from Open Library, compared with the description index; genres, awards and influence from Wikidata.'
+    : 'Mapped with Subtext. Catalogue data from Open Library; genres, awards and influence from Wikidata.';
+  const lines = [titles.title, credit, ''];
   ids.forEach((id, index) => {
     const node = app.graph.getNodeAttributes(id);
     const named = node.byline ? `${node.label} — ${node.byline}` : node.label;
@@ -1117,7 +1244,10 @@ async function saveImage() {
   const svgText = view.snapshot({
     title: titles.title,
     subtitle: titles.subtitle || '',
-    credit: 'subtext · catalogue data from Open Library; genres, awards and influence from Wikidata',
+    credit:
+      app.route.type === 'like'
+        ? 'subtext · catalogue data and descriptions from Open Library, compared by the description index; genres from Wikidata'
+        : 'subtext · catalogue data from Open Library; genres, awards and influence from Wikidata',
   });
   if (!svgText) return;
 

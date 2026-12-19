@@ -215,7 +215,7 @@ export function createPanel(root, actions) {
           h(
             'ul',
             { class: 'link-list' },
-            items.slice(0, 10).map(({ book, score }) =>
+            items.slice(0, 10).map(({ book, score, described, describedDelta }) =>
               pickableRow(
                 {
                   kind: 'book',
@@ -224,6 +224,10 @@ export function createPanel(root, actions) {
                   detail: ol.byline(book),
                   book,
                   score,
+                  // What the description index put into that score, if anything,
+                  // so adding the book doesn't count it twice.
+                  described,
+                  describedDelta,
                 },
                 { sub: ol.byline(book) || (book.year ? String(book.year) : '') },
               ),
@@ -293,6 +297,18 @@ export function createPanel(root, actions) {
 
     const mapAuthor = authorButtons.find((a) => a.key);
 
+    // Only offered once it's clear the book is in the description index;
+    // most books aren't, and a button that leads to an apology is worse than
+    // none.
+    const likeButton = button('Map books described like this', () => actions.openLike(node.key), { hidden: true });
+    if (/^OL\d+W$/.test(node.key || '')) {
+      Promise.resolve(actions.describedLike(node))
+        .then((yes) => {
+          if (yes && token === detailToken) likeButton.hidden = false;
+        })
+        .catch(() => {});
+    }
+
     const head = h(
       'div',
       { class: 'detail-head' },
@@ -321,7 +337,10 @@ export function createPanel(root, actions) {
       nodeActions(
         id,
         node,
-        mapAuthor ? [button(`Map ${mapAuthor.name}`, () => actions.openAuthor(mapAuthor.key, mapAuthor.name))] : [],
+        [
+          mapAuthor ? button(`Map ${mapAuthor.name}`, () => actions.openAuthor(mapAuthor.key, mapAuthor.name)) : null,
+          likeButton,
+        ],
       ),
       lineageSlot,
       relatedSection(node, token),

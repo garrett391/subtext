@@ -723,4 +723,312 @@ await test('caches, so the same subject is never fetched twice', () => {
   assert.equal(repeated.length, 0, `repeated: ${JSON.stringify(repeated.slice(0, 3))}`);
 });
 
+console.log('\nDescription index');
+
+const { execFileSync } = await import('node:child_process');
+const { readFileSync } = await import('node:fs');
+const embeddings = await import('../src/api/embeddings.js');
+const { buildLikeMap, withEmbedding, EMBED_WEIGHT, EmptyMapError } = await import('../src/graph/build.js');
+const { serveEmbeddings } = await import('./harness.mjs');
+const { buildEmbeddingFixture, FIXTURE_GUESTS, FIXTURE_VECTORS } = await import('./embeddings-fixture.mjs');
+
+const golden = readFileSync(new URL('./no-embeddings.golden.json', import.meta.url), 'utf8');
+const snapshotIn = (mode) => execFileSync(process.execPath, [new URL('./snapshot.mjs', import.meta.url).pathname, mode], { encoding: 'utf8' });
+
+await test('without the index files every score is what it was before the index existed', () => {
+  // A fresh process each, so nothing learned by the maps above leaks in.
+  assert.equal(snapshotIn('absent'), golden, 'a map changed when the index files were missing');
+  assert.equal(snapshotIn('disabled'), golden, 'a map changed with the index switched off');
+});
+
+await test('a missing index costs one request, once, and every question about it says nothing', async () => {
+  // Every map above was built with the files missing.
+  assert.deepEqual(calls.embeddings, ['manifest.json']);
+  assert.equal(await embeddings.embeddingIndex(), null);
+  assert.equal((await embeddings.vectorsFor(['OL1W'])).size, 0);
+  assert.equal(await embeddings.inIndex('OL1W'), false);
+  assert.equal(embeddings.calibrated(0.9), null);
+  assert.deepEqual(calls.embeddings, ['manifest.json']);
+});
+
+const serveIndex = (files = buildEmbeddingFixture()) => {
+  serveEmbeddings(files);
+  embeddings.configureEmbeddings();
+  calls.embeddings = [];
+};
+
+await test('a manifest in the wrong shape is treated as no index at all', async () => {
+  const broken = (change) => {
+    const files = buildEmbeddingFixture();
+    files.set('manifest.json', change(structuredClone(files.get('manifest.json'))));
+    return files;
+  };
+  for (const change of [
+    (m) => ({ ...m, format: 2 }),
+    (m) => ({ ...m, rowBytes: m.rowBytes + 1 }),
+    (m) => ({ ...m, calibration: { random: { p50: 0.9 }, neighbour1: { p50: 0.4 } } }),
+    () => 'not a manifest',
+  ]) {
+    serveIndex(broken(change));
+    assert.equal(await embeddings.embeddingIndex(), null);
+    assert.equal((await embeddings.vectorsFor(['OL1W'])).size, 0);
+  }
+  // A lookup table that doesn't match the manifest's count is no lookup.
+  const short = buildEmbeddingFixture();
+  short.set('lookup.bin', short.get('lookup.bin').slice(0, 8));
+  serveIndex(short);
+  assert.ok(await embeddings.embeddingIndex());
+  assert.equal((await embeddings.vectorsFor(['OL1W'])).size, 0);
+});
+
+await test('reads vectors and neighbour lists, fetching each shard once however many ask', async () => {
+  serveIndex();
+  const index = await embeddings.embeddingIndex();
+  assert.equal(index.format, 1);
+  assert.equal(index.rows, 18);
+  const [a, b] = await Promise.all([
+    embeddings.vectorsFor(['OL1W', 'OL9W', 'OL7W', 'not a key']),
+    embeddings.vectorsFor(['OL1W', 'OL5W', 'OL2W']),
+  ]);
+  assert.ok(a.has('OL1W') && a.has('OL7W') && b.has('OL5W') && b.has('OL2W'));
+  assert.ok(!a.has('OL9W'), 'a book outside the index came back');
+  const watchmen = a.get('OL1W');
+  assert.ok(watchmen.vec instanceof Int8Array && watchmen.vec.length === index.dims);
+  assert.equal(Math.max(...[...watchmen.vec].map(Math.abs)), 127);
+  assert.equal(watchmen.neighbours[0].key, 'OL11W', 'the shared blurb should be its closest neighbour');
+  for (let i = 1; i < watchmen.neighbours.length; i++) assert.ok(watchmen.neighbours[i - 1].sim >= watchmen.neighbours[i].sim);
+  const shards = calls.embeddings.filter((p) => p.startsWith('shards/'));
+  assert.deepEqual(shards.sort(), ['shards/000.bin?v=2026-12-01.0badc0de', 'shards/001.bin?v=2026-12-01.0badc0de']);
+  assert.equal(calls.embeddings.filter((p) => p.startsWith('lookup.bin')).length, 1);
+  assert.equal(await embeddings.inIndex('OL9W'), false);
+  assert.equal(await embeddings.inIndex('OL20W'), true);
+});
+
+await test('calibration reads a random pair as nothing and a closest neighbour as everything', () => {
+  assert.equal(embeddings.calibrated(0.2), 0);
+  assert.equal(embeddings.calibrated(0.95), 1);
+  assert.equal(embeddings.calibrated(-0.4), 0);
+  assert.equal(embeddings.calibrated(0.99), 1);
+  assert.ok(Math.abs(embeddings.calibrated(0.575) - 0.5) < 1e-9);
+});
+
+await test('with a 90th percentile, a typical closest neighbour reads 0.85 and the closest still rank', () => {
+  const manifest = (neighbour1) => ({ calibration: { random: { p50: 0.2 }, neighbour1 } });
+  const m = manifest({ p50: 0.95, p90: 0.99 });
+  const at = (cos) => embeddings.calibrated(cos, m);
+  assert.equal(at(0.2), 0);
+  assert.equal(at(-0.4), 0);
+  assert.ok(Math.abs(at(0.95) - 0.85) < 1e-9);
+  assert.ok(Math.abs(at(0.97) - 0.925) < 1e-9);
+  assert.equal(at(0.99), 1);
+  assert.equal(at(1), 1);
+  // Below the median, everything reads 0.85 of what it did without one.
+  assert.ok(Math.abs(at(0.575) - 0.85 * 0.5) < 1e-9);
+  for (let cos = 0.2; cos < 0.99; cos += 0.01) assert.ok(at(cos + 0.01) > at(cos), `flat at ${cos}`);
+  // A threshold set as a share of the way to a closest neighbour means the
+  // same cosine on either curve.
+  const plain = manifest({ p50: 0.95 });
+  assert.ok(Math.abs(embeddings.calibratedAt(0.8, m) - 0.68) < 1e-9);
+  assert.ok(Math.abs(embeddings.calibratedAt(0.8, plain) - 0.8) < 1e-9);
+  assert.ok(Math.abs(embeddings.calibratedAt(0.3, m) - 0.255) < 1e-9);
+  // One that makes no sense is ignored, and the scale is the two-point one.
+  for (const p90 of [0.9, 0.95, 1.5, '0.99', null]) {
+    assert.equal(embeddings.calibrated(0.97, manifest({ p50: 0.95, p90 })), 1, `p90 ${p90}`);
+    assert.ok(Math.abs(embeddings.calibrated(0.575, manifest({ p50: 0.95, p90 })) - 0.5) < 1e-9);
+  }
+  assert.equal(embeddings.calibratedAt(0.5, null), null);
+});
+
+await test('the description can raise a link, lower it, or leave it alone', async () => {
+  const v = await embeddings.vectorsFor(['OL1W', 'OL7W', 'OL2W', 'OL11W']);
+  const book = (key) => ({ embedding: v.get(key) || null });
+  // Nineteen Eighty-Four is described like Watchmen; V for Vendetta isn't.
+  assert.ok(withEmbedding(0.3, book('OL1W'), book('OL7W')) > 0.3 + 0.1);
+  assert.ok(withEmbedding(0.7, book('OL1W'), book('OL2W')) < 0.7 - 0.1);
+  // A book outside the index keeps the catalogue's score to the last digit.
+  assert.equal(withEmbedding(0.4321, book('OL1W'), book('OL9W')), 0.4321);
+  assert.equal(withEmbedding(0.4321, book('OL9W'), book('OL1W')), 0.4321);
+  // The same blurb twice reads as a strong resemblance, not a perfect one.
+  assert.ok(embeddings.cosine(v.get('OL1W'), v.get('OL11W')) > 0.97);
+  assert.ok(Math.abs(withEmbedding(0, book('OL1W'), book('OL11W')) - EMBED_WEIGHT * 0.75) < 1e-9);
+  // Four parts description to six parts everything else.
+  assert.equal(EMBED_WEIGHT, 0.4);
+  const sim = embeddings.calibrated(embeddings.cosine(v.get('OL1W'), v.get('OL7W')));
+  assert.ok(Math.abs(withEmbedding(0.3, book('OL1W'), book('OL7W')) - (0.6 * 0.3 + 0.4 * sim)) < 1e-9);
+});
+
+await test('only books in the index move, and the rest keep their scores', () => {
+  const before = JSON.parse(golden);
+  const after = JSON.parse(snapshotIn('fixture'));
+  const unindexed = /OL9W|OL12W/;
+  let moved = 0;
+  let checked = 0;
+  for (const map of ['book', 'subject', 'trending', 'expanded']) {
+    const old = new Map(before[map].edges.map((e) => [`${e[0]}|${e[1]}`, e[2]]));
+    for (const edge of after[map].edges) {
+      const was = old.get(`${edge[0]}|${edge[1]}`);
+      if (was == null) continue;
+      if (unindexed.test(edge[0] + edge[1])) {
+        // Its score is the catalogue's; a link can only be newly kept, when
+        // something it outranks was described apart.
+        assert.equal(edge.length, 5, `${edge[0]}–${edge[1]} carries a description it doesn't have`);
+        assert.ok(edge[2] >= was, `${edge[0]}–${edge[1]} fell from ${was} to ${edge[2]}`);
+        checked += 1;
+      } else if (edge[2] !== was) moved += 1;
+    }
+  }
+  assert.ok(checked > 10 && moved > 10, `checked ${checked}, moved ${moved}`);
+  // A route follows the catalogue, so a path map is left exactly as it was.
+  assert.deepEqual(after.path, before.path);
+});
+
+let describedMap;
+await test('a book map is re-scored by description and brings books described alike', async () => {
+  describedMap = await buildBookMap('OL1W', ctx);
+  const g = describedMap.graph;
+  for (let i = 0; i < 40 && !g.someNode((_id, a) => a.describedGuest); i++) await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 600));
+  const seedLink = (key) => g.getEdgeAttributes(g.edge(describedMap.seedId, bookId(key)));
+  assert.ok(seedLink('OL7W').describedDelta > 0.1, 'Nineteen Eighty-Four should be drawn closer');
+  assert.ok(seedLink('OL2W').describedDelta < -0.1, 'V for Vendetta should be pushed away');
+  assert.equal(seedLink('OL9W').described, undefined, 'Jimmy Corrigan is not in the index');
+  assert.equal(g.getNodeAttribute(bookId('OL9W'), 'embedding'), null);
+
+  const guests = g.filterNodes((_id, a) => a.describedGuest).map((id) => g.getNodeAttribute(id, 'key'));
+  assert.ok(guests.length >= 3, `only ${guests.length} guests`);
+  assert.ok(guests.length <= 6, `${guests.length} guests, past the cap`);
+  assert.ok(guests.every((k) => k === 'OL11W' || FIXTURE_GUESTS.includes(k)), `unexpected guests ${guests}`);
+  // Their descriptions brought them; the catalogue gives them nothing in common.
+  const guest = guests.find((k) => k !== 'OL11W');
+  assert.ok(seedLink(guest).describedOnly);
+  assert.equal(connectionBetween(g, bookId(guest), describedMap.seedId).length, 0);
+  // Linked to each other too, not only hung off the seed.
+  assert.ok(g.degree(bookId(guest)) > 1, 'a guest was only linked to the seed');
+});
+
+await test('a book map drawn once the vectors are known needs no second pass', async () => {
+  const before = calls.embeddings.length;
+  const again = await buildBookMap('OL1W', ctx);
+  const g = again.graph;
+  // Already blended at first drawing: the overlay finds nothing new.
+  const link = g.getEdgeAttributes(g.edge(again.seedId, bookId('OL2W')));
+  assert.ok(link.describedDelta < -0.1);
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(calls.embeddings.length, before, 'files were fetched twice');
+});
+
+await test('the panel list is re-ranked by description where both books are known', async () => {
+  const seed = describedMap.graph.getNodeAttributes(describedMap.seedId);
+  const related = await relatedBooks(seed, ctx, { subjects: 3, limit: 8 });
+  const row = (key) => related.find((r) => r.book.key === key);
+  assert.ok(row('OL5W').described > 0.8);
+  assert.equal(row('OL9W').described, undefined);
+  for (let i = 1; i < related.length; i++) assert.ok(related[i - 1].score >= related[i].score);
+});
+
+await test('a map of books described like one, most alike first', async () => {
+  const like = await buildLikeMap('OL1W', ctx);
+  const g = like.graph;
+  assert.equal(like.seedLabel, 'Watchmen');
+  assert.ok(g.getNodeAttribute(like.seedId, 'seed'));
+  assert.ok(g.order >= 10, `only ${g.order} books`);
+  assert.ok(!g.hasNode(bookId('OL9W')), 'a book outside the index was drawn');
+  const alike = g
+    .filterNodes((id) => id !== like.seedId)
+    .map((id) => ({ key: g.getNodeAttribute(id, 'key'), score: g.getNodeAttribute(id, 'score'), sim: g.getEdgeAttribute(g.edge(like.seedId, id), 'described') }))
+    .sort((a, b) => b.score - a.score);
+  for (let i = 1; i < alike.length; i++) assert.ok(alike[i - 1].sim >= alike[i].sim, 'bigger dots should read more alike');
+  // Nineteen Eighty-Four reads like Watchmen; V for Vendetta, catalogued
+  // beside it, is described too differently to be found this way at all.
+  assert.ok(alike.some((r) => r.key === 'OL7W'));
+  assert.ok(!alike.some((r) => r.key === 'OL2W'));
+  // The shared blurb is capped, so it doesn't top the list.
+  assert.equal(alike.find((r) => r.key === 'OL11W').sim, 0.75);
+  assert.ok(g.filterEdges((_e, _a, s, t) => s !== like.seedId && t !== like.seedId).length > 0, 'the map is a star');
+  // Growing the map later weaves it the way it was drawn, description first.
+  assert.equal(g.getAttribute('embedWeight'), 0.75);
+});
+
+// Guests on Watchmen's map, once its overlay has settled.
+async function guestsOf(map) {
+  const g = map.graph;
+  for (let i = 0; i < 40 && !g.someNode((_id, a) => a.describedGuest); i++) await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 600));
+  return g.filterNodes((_id, a) => a.describedGuest).map((id) => g.getNodeAttribute(id, 'key'));
+}
+
+await test('guests are chosen on the stored vectors before anything is asked of Open Library', async () => {
+  // A neighbour list that disagrees with the vectors: Top Ten is listed first
+  // and as close as can be, though its description reads only somewhat like
+  // Watchmen's, and every stored similarity is at the top of the scale. The
+  // manifest has the 90th percentile, so the floor is on the new curve.
+  const vectors = { ...FIXTURE_VECTORS, OL20W: [0.6, 0.3, 0.5, 0.1, 0, 0, 0, 0.3] };
+  const files = buildEmbeddingFixture({
+    vectors,
+    calibration: { random: { p50: 0.2 }, neighbour1: { p50: 0.95, p90: 0.99 } },
+    neighbours: (key, near) => {
+      const listed = key === 'OL1W' ? [near.find((n) => n.k === 'OL20W'), ...near.filter((n) => n.k !== 'OL20W')] : near;
+      return listed.filter(Boolean).map((n) => ({ ...n, sim: 1 }));
+    },
+  });
+  serveIndex(files);
+  const v = await embeddings.vectorsFor(['OL1W', 'OL20W']);
+  const topTen = embeddings.calibrated(embeddings.cosine(v.get('OL1W'), v.get('OL20W')));
+  assert.ok(topTen > 0.4 && topTen < embeddings.calibratedAt(0.8), `Top Ten reads ${topTen}`);
+  assert.ok(v.get('OL1W').neighbours.some((n) => n.key === 'OL20W'));
+
+  const before = calls.openLibrary.length;
+  const map = await buildBookMap('OL1W', ctx);
+  const guests = await guestsOf(map);
+  const newCalls = calls.openLibrary.slice(before);
+  assert.ok(guests.length >= 3 && guests.length <= 6, `${guests.length} guests`);
+  assert.ok(!guests.includes('OL20W'), 'a book below the floor was brought');
+  assert.ok(!newCalls.some((call) => decodeURIComponent(call).includes('/works/OL20W')), 'a book below the floor was asked for');
+  // The same blurb twice is not a guest, however close it reads.
+  assert.ok(!guests.includes('OL13W'), 'an echo of the seed was brought as a guest');
+  // Every guest clears the floor, measured the way the map measures links.
+  const g = map.graph;
+  for (const key of guests) {
+    const sim = g.getEdgeAttribute(g.edge(map.seedId, bookId(key)), 'described');
+    assert.ok(sim >= embeddings.calibratedAt(0.8) - 1e-9, `${key} reads ${sim}`);
+  }
+});
+
+await test('guests still come when the stored similarities run lower than the vectors', async () => {
+  // A neighbour list on a stricter scale than the calibration: everything
+  // stored as nothing alike. The floor is checked on the vectors, so the
+  // books that qualify are still found.
+  serveIndex(buildEmbeddingFixture({ neighbours: (_key, near) => near.map((n) => ({ ...n, sim: 0 })) }));
+  const map = await buildBookMap('OL1W', ctx);
+  const guests = await guestsOf(map);
+  assert.ok(guests.length >= 3, `only ${guests.length} guests`);
+  assert.ok(guests.every((k) => FIXTURE_GUESTS.includes(k)), `unexpected guests ${guests}`);
+});
+
+await test('a shard that is not the size the lookup says is read as missing', async () => {
+  // As when the files are swapped for a new build under a session that
+  // already holds the old lookup: shard 1 gains a row.
+  const files = buildEmbeddingFixture();
+  const shard = files.get('shards/001.bin');
+  const longer = new Uint8Array(shard.length + files.get('manifest.json').rowBytes);
+  longer.set(shard);
+  files.set('shards/001.bin', longer);
+  serveIndex(files);
+  const found = await embeddings.vectorsFor(['OL1W', 'OL2W', 'OL4W']);
+  assert.ok(found.has('OL1W'), 'the good shard should still be read');
+  assert.ok(!found.has('OL2W') && !found.has('OL4W'), 'rows were read from a shard of the wrong size');
+  // And it isn't remembered as missing: asked again, it's fetched again.
+  const shardCalls = () => calls.embeddings.filter((c) => c.startsWith('shards/001.bin')).length;
+  const was = shardCalls();
+  await embeddings.vectorsFor(['OL2W']);
+  assert.equal(shardCalls(), was + 1);
+  serveIndex();
+});
+
+await test('a described-like map of a book outside the index says so', async () => {
+  await assert.rejects(() => buildLikeMap('OL9W', ctx), (err) => err instanceof EmptyMapError && /isn't in the description index\./.test(err.message));
+  serveIndex(new Map());
+  await assert.rejects(() => buildLikeMap('OL1W', ctx), /description index isn't available/);
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ', with failures above' : ''}\n`);

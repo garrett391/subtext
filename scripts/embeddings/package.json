@@ -1,0 +1,9 @@
+{
+  "name": "subtext-embeddings",
+  "private": true,
+  "description": "The local pipeline that builds public/embeddings. Kept apart from the site's own install: only a rebuild needs the model runtime.",
+  "type": "module",
+  "dependencies": {
+    "@huggingface/transformers": "^3.8.1"
+  }
+}

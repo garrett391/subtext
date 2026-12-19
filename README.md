@@ -23,6 +23,7 @@ Open <http://127.0.0.1:5173>.
 - **Hover** a dot to see its neighbourhood. **Click** it for details, subjects, and a ranked list of everything else filed under the same headings.
 - That list is the full ranking, not only what the map drew, so it doubles as a way to read a map on a phone where few labels fit. Rows already on the map take you to them; rows that aren't have a **+** and get added right where you are, which makes "show me more like this" one at a time instead of ten.
 - **Double-click** a dot (or use "Show more like this") to grow the map outward from it.
+- **Map books described like this**, on a book that's in the description index, draws the books whose Open Library descriptions read most like it (`#like/OL…W`). See *Description index* below.
 - **Show me something different** jumps to whatever sits farthest from the dot you selected.
 - Click a subject on any book or writer to map that subject. Click a book under "Best known for" to switch to a book map.
 - Under a book's subjects, up to four rows of pills come from Wikidata: its **genres**, its **themes** (what Wikidata gives as the book's main subject), where it is **set**, and the **awards** it won, each with the year. Click any of them to map everything Wikidata files under it — every planetary romance, everything about totalitarianism, everything set in Tokyo, every Hugo winner.
@@ -86,6 +87,20 @@ It reaches roughly half a map — four books in ten resolve to an item, five in 
 
 **Lineage.** Wikidata also records links between one book and another, as opposed to between their writers: that a book is based on another, was inspired by it, or follows it. A catalogue can't hold these — *Wide Sargasso Sea* and *Jane Eyre* share almost no headings. On any map of books, a link between two books already drawn becomes an arrow from the earlier to the later. On a book's own map, the books its links lead to are brought onto the map even when no shared subject put them there, up to six. The far end has to have an Open Library work ID, which keeps the films and operas "based on" famous novels out. "Follows" only counts between two books in the same series, because on a novel Wikidata uses it as often for the author's next book as for a sequel. Wikidata sometimes holds an ID that Open Library has since merged into another record; those are followed to the record they became. A book's panel lists the same links under **Lineage**, whether or not the other book is drawn. Most books have none, and then nothing is shown.
 
+**Description index.** Subject headings say what a cataloguer filed a book under; a description says what the book is. Subtext ships a static file, `public/embeddings/`, that turns the descriptions of about 53,000 well-known works — the roughly 69,000 works at least twenty Open Library readers have shelved, less those with too little description or too few subjects to read — into vectors with [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2), an open sentence-embedding model under Apache 2.0. Each book's description is read together with its subjects; about a quarter of the books have no usable description and are read from their subjects alone. Authors' names and titles of more than one word are left out, so books are matched more on what they're about than on who wrote them or what they're called — though characters' names stay, which is why *Nineteen Eighty-Four*, whose hero is called Winston, sits closer than it should to books about Churchill. Alongside each vector the file stores the book's closest neighbours, worked out when it was built.
+
+The site never runs the model. It reads the manifest, a sorted lookup table, and only the shards holding the books on the map in front of you — similar books share shards, so a book map usually touches a dozen or two of about 70 KB each, around a megabyte, plus a 420 KB lookup table once a visit — and leaves them to the browser's HTTP cache. Nothing is sent anywhere.
+
+It is used three ways, all on maps of books:
+
+- *Links.* Where both books are in the index, how alike their descriptions read is blended into the link between them, at 40 per cent. Unlike genres it can lower a link as well as raise it: *V for Vendetta* is catalogued like *Watchmen* and described like a dystopian novel. A book that isn't in the index keeps the catalogue's score — unknown is never dissimilar — and two descriptions that are nearly word for word the same, which is usually one series blurb on every volume, count as a strong resemblance rather than the strongest there is. The panel says so when the description moved a link by more than a tenth and the descriptions really are alike, or really aren't: *Their Open Library descriptions read alike*, or *Catalogued alike, described differently*.
+- *Guests.* On a book's own map, up to six books whose descriptions read most like it are brought on even when no shared subject put them there, the way lineage brings books along. They come from the seed's stored neighbour list, but each is measured on the stored vectors, the same way every link is, before it's asked for from Open Library, and it has to read at least eight tenths as alike as a book usually does to its closest neighbour. Two records with the same blurb aren't guests.
+- *Described-like maps* (`#like/OL…W`). The seed and the two dozen books nearest it in the index (a few of their nearest stand by in case Open Library can't return one), woven with the description counting for most and the subjects still drawn.
+
+How alike is alike is read off the index itself: the manifest records what a random pair of books scores and what a book scores against its closest neighbour, and similarity is placed between the two. Where it also records how close the closest tenth of closest neighbours get, a typical closest neighbour reads as 85 per cent alike and the scale keeps rising to 100 there, so the very closest books can still be told apart. Path maps are left out: a route follows the catalogue's links.
+
+The file is what it is. If you never rebuild it, the copy committed with the site is used as shipped; if you want a fresher one, `npm run embeddings` rebuilds it on your own machine — see [scripts/embeddings/README.md](scripts/embeddings/README.md). If the files are missing or unreadable, every map is drawn exactly as it would be without them.
+
 **Collection maps.** Any of Wikidata's vocabularies run backwards — everything filed as `planetary romance` that also has an Open Library work ID — is a subject map from a vocabulary no library has, and it reaches every book Wikidata knows rather than the half of a map that happens to resolve. Three of them are drawn the same way:
 
 - *Genre maps* (`#genre/Q2630193`) come from the genre property above.
@@ -128,11 +143,12 @@ src/
     wikidata.js     Influence, genres, awards, themes, and what one book is — over SPARQL, with graceful failure
     wikipedia.js    The opening paragraph of an article Wikidata has already named
     cache.js        Memory and IndexedDB cache
+    embeddings.js   Reads the description index's static files: manifest, lookup, shards, calibration
   graph/
     subjects.js     Subject cleaning, faceting and weighting — the similarity model
     classification.js  Library of Congress and Dewey numbers, read for what they mean where
     genres.js       Wikidata genres as an additive third opinion: form words dropped, rarity weighted
-    build.js        Builds book, author, subject, collection, influence and path maps; grows maps from a dot
+    build.js        Builds book, author, subject, collection, influence, described-like and path maps; grows maps from a dot
     analysis.js     Clusters, bridges, paths, farthest dot
     color.js        Spectral colouring
   ui/
@@ -148,7 +164,9 @@ src/
 test/
   run.mjs           The subject model and every map builder, against a fake catalogue
   ui.mjs            The interface booted in jsdom and driven through real flows
-  harness.mjs       Stand-in Open Library, Wikidata and Wikipedia
+  harness.mjs       Stand-in Open Library, Wikidata and Wikipedia, and the site's own index files
+  embeddings-fixture.mjs  A tiny description index in the real file format
+  snapshot.mjs      Every score on a set of maps, compared against no-embeddings.golden.json
 ```
 
 ## Tests
@@ -157,7 +175,7 @@ test/
 npm test
 ```
 
-None of the three services is contacted. `test/harness.mjs` answers in the same shapes the real ones do, which means the scoring, the weaving, the direction of every influence arrow, and the whole routing-to-panel path are all exercised offline. There's also `npm run render`, which dumps the empty-state sketch and a live map to SVG so the drawing code can be looked at rather than only asserted about.
+None of the three services is contacted, and the description index is a fixture in the same format. One test builds a set of maps with the index switched off and with its files missing, and checks every score against a snapshot taken before the index existed. `test/harness.mjs` answers in the same shapes the real ones do, which means the scoring, the weaving, the direction of every influence arrow, and the whole routing-to-panel path are all exercised offline. There's also `npm run render`, which dumps the empty-state sketch and a live map to SVG so the drawing code can be looked at rather than only asserted about.
 
 ## Known limits
 
@@ -167,6 +185,7 @@ None of the three services is contacted. `test/harness.mjs` answers in the same 
 - Call numbers are assigned one edition at a time and disagree. Taking the commonest throws out the worst of it, but a book with a single odd record is filed by that record. Where the LC schedule wasn't checked, ranges err towards reading a number as an author rather than a topic, which loses signal rather than inventing it.
 - Wikidata's influence coverage is thin outside well-documented writers, and absent for most living ones. Its book-to-book links are thinner still, and what counts as "based on" or "inspired by" is whatever an editor recorded. Its genres reach about half of any map, and lean the same way: the famous corner of a map gets pulled together a little more than the rest. A collection map inherits the lean outright — it is the well-known corner, ranked by how well known. Themes reach about a quarter of the books genres do, and an award only reaches what won it: a prize given to a writer rather than a book, like the Nobel, comes back empty.
 - Wikipedia's paragraph is the lead of the article, which for a famous book can run to a screenful; it's clamped to a few lines. It only appears where Wikidata has linked the article, so a book Wikidata doesn't know gets neither.
+- The description index covers the well-known corner of the catalogue, about 53,000 works, so niche and new books are often not in it; it only knows a book's description as it stood when the file was built, and some books were read from their subjects alone. A shared description is a different signal from a shared subject, and an embedding model's idea of "alike" is its own: it notices tone and setting and plot shape, and can miss what a reader would call the point.
 - Open Library's search can be slow under load. Requests time out after twenty seconds with a message saying so.
 
 ## Next steps

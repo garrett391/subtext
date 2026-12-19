@@ -1,4 +1,5 @@
 import { clearCache } from '../api/cache.js';
+import { embeddingIndex } from '../api/embeddings.js';
 import { forgetMaps } from './recent.js';
 import { h, icons } from './dom.js';
 
@@ -31,6 +32,16 @@ export function createAbout() {
       },
       'Clear saved results',
     );
+
+    // What this copy of the site shipped with, filled in once the manifest is read.
+    const indexStatus = h('p', { class: 'hint' });
+    embeddingIndex()
+      .then((index) => {
+        indexStatus.textContent = index
+          ? `This copy of the site carries ${index.rows.toLocaleString('en')} books in it, built on ${String(index.version).split('.')[0]}.`
+          : 'This copy of the site has no description index, so every map is drawn from the catalogue and Wikidata alone.';
+      })
+      .catch(() => {});
 
     dialog.replaceChildren(
       h('h2', { id: 'about-title', text: 'Where this comes from' }),
@@ -67,6 +78,16 @@ export function createAbout() {
           text: 'The opening paragraph of a book’s or a writer’s article, shown when Open Library has no description of its own. Only articles Wikidata has already matched to the book are asked for, so nothing is guessed from a title. The text is Wikipedia’s, under CC BY-SA, and is credited where it appears.',
         }),
         link('https://en.wikipedia.org', 'en.wikipedia.org'),
+      ),
+      h(
+        'section',
+        { class: 'section' },
+        h('h3', { text: 'The description index' }),
+        h('p', {
+          class: 'hint',
+          text: 'A static file shipped with the site: for about fifty thousand well-known works, a list of numbers worked out ahead of time from each one’s Open Library description and subjects by all-MiniLM-L6-v2, an open language model (Apache 2.0). About a quarter had no usable description and were read from their subjects alone. Authors’ names and most titles are left out of what it read, so books are matched more on what they’re about than on who wrote them. It is an extra opinion on how alike two books are: it can strengthen or weaken a link, bring a few books described like a book onto its map, and draw a map of books described like one. Your browser only reads the file, a dozen or two small pieces of it for a map; the site never runs a model, and nothing about what you look at is sent anywhere. Niche books are often not in it, and then nothing changes. Whoever runs Subtext can rebuild it on their own machine with npm run embeddings; otherwise it stays exactly as it was shipped.',
+        }),
+        indexStatus,
       ),
       h(
         'section',

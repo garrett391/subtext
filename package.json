@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node test/run.mjs && node --import ./test/register.mjs test/ui.mjs",
-    "render": "node --import ./test/register.mjs test/render.mjs"
+    "render": "node --import ./test/register.mjs test/render.mjs",
+    "embeddings": "npm install --prefix scripts/embeddings --no-audit --no-fund --silent && node scripts/embeddings/build.mjs"
   },
   "dependencies": {
     "d3": "^7.9.0",

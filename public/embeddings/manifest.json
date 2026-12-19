@@ -1,0 +1,34 @@
+{
+  "format": 1,
+  "version": "2026-12-19.6e270b31",
+  "model": {
+    "name": "all-MiniLM-L6-v2",
+    "source": "https://chroma-onnx-models.s3.amazonaws.com/all-MiniLM-L6-v2/onnx.tar.gz",
+    "sha256": "913d7300ceae3b2dbc2c50d1de4baacab4be7b9380491c27fab7418616a16ec3",
+    "licence": "Apache-2.0",
+    "dims": 384
+  },
+  "dims": 128,
+  "pca": true,
+  "rows": 53359,
+  "shards": 199,
+  "neighbours": 24,
+  "rowBytes": 248,
+  "corpus": {
+    "source": "Open Library search",
+    "query": "readinglog_count:[20 TO *]",
+    "works": 53359
+  },
+  "card": "Open Library subjects and person/place/time facets (cleaned the way the app cleans them), then the cleaned description; title and author names left out; at most 190 words, 256 tokens",
+  "calibration": {
+    "random": {
+      "p50": -0.0128,
+      "p90": 0.1985,
+      "p99": 0.4003
+    },
+    "neighbour1": {
+      "p50": 0.6782,
+      "p90": 0.8711
+    }
+  }
+}

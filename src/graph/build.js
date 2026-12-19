@@ -13,6 +13,7 @@ import {
 } from './subjects.js';
 import { parseShelf, shelfAgreement, lengthFactor } from './classification.js';
 import { genreWeights, genreAgreement, sharedGenres } from './genres.js';
+import { embeddingIndex, vectorsFor, knownVector, cosine, calibrated, calibratedAt } from '../api/embeddings.js';
 
 // Thrown when a newer search replaces the one in progress.
 export class StaleError extends Error {}
@@ -79,6 +80,64 @@ function withGenres(base, a, b, weights) {
   return base + GENRE_LIFT * agreement * (1 - base);
 }
 
+// How much a book's catalogue description counts against everything else
+// that's been said about a pair. Unlike genres it can lower a link as well as
+// raise it — two books catalogued alike can be described as nothing alike —
+// but only where both books are in the description index. A book that isn't
+// keeps the catalogue's score: unknown is never dissimilar.
+//
+// Measured against lineage pairs and Wikidata's shared subjects and genres,
+// anything from 0.3 to 0.5 helps; 0.4 orders the books already on a map
+// (which is the only place the blend is used) better than 0.3 does, at no
+// measurable cost against random books. Much past 0.5 and the description's
+// own mistakes — blurb tone, a theme word shared by a novel and a history —
+// start deciding links the panel then can't explain by any shared subject.
+export const EMBED_WEIGHT = 0.4;
+
+// Two descriptions this close are usually one description twice: a series
+// blurb on every volume, or a publisher's boilerplate. That's worth as much as
+// a shared author, not more, so it's read as a strong resemblance rather than
+// the strongest there is.
+const NEAR_IDENTICAL = 0.97;
+const ECHO_SIMILARITY = 0.75;
+
+/**
+ * How alike two books' descriptions read, on the index's calibrated scale, and
+ * what blending that in does to a score. Null when either book is missing from
+ * the index, which leaves the score exactly as it was.
+ */
+function describedLink(base, a, b, weight = EMBED_WEIGHT) {
+  if (!a?.embedding || !b?.embedding || !weight) return null;
+  const sim = describedAlike(a.embedding, b.embedding);
+  if (sim == null) return null;
+  const blended = (1 - weight) * base + weight * sim;
+  return { weight: blended, sim, delta: blended - base };
+}
+
+/** How alike two descriptions read, 0 to 1 on the index's calibrated scale, echoes capped. */
+function describedAlike(x, y) {
+  const cos = cosine(x, y);
+  const sim = calibrated(cos);
+  if (sim == null) return null;
+  return cos > NEAR_IDENTICAL ? Math.min(sim, ECHO_SIMILARITY) : sim;
+}
+
+/** A score with the description index's opinion blended in, where both books have one. */
+export function withEmbedding(base, a, b, weight = EMBED_WEIGHT) {
+  return describedLink(base, a, b, weight)?.weight ?? base;
+}
+
+/**
+ * How much the description counts on this map. Most maps use the default; a
+ * described-like map counts it for most and a path map not at all, and says
+ * so on the graph, so that growing the map later weaves it the same way it
+ * was first drawn.
+ */
+export const mapEmbedWeight = (g) => g.getAttribute('embedWeight') ?? EMBED_WEIGHT;
+
+/** What an edge records about the description's part in it, for the panel to explain. */
+const describedAttrs = (link) => ({ described: link.sim, describedDelta: link.delta });
+
 /** Rarity weights for the genres on a map, recomputed whenever genres land. */
 function genreWeightsOf(g) {
   return genreWeights(g.mapNodes((_id, attrs) => attrs.genres));
@@ -102,6 +161,9 @@ function bookNode(book, score, hop, extra = {}) {
     shelf: parseShelf(book.lcc, book.ddc),
     pages: book.pages ?? null,
     genres: book.genres || [],
+    // Only if the index has already been read for this book; the overlay
+    // fills in the rest once the map is up.
+    embedding: knownVector(book.key),
     vector,
     norm: normOf(vector),
     score,
@@ -151,6 +213,7 @@ function upsertNode(g, id, attrs) {
     genres: current.genres?.length ? current.genres : attrs.genres || [],
     readers: current.readers ?? attrs.readers ?? null,
     syllabi: current.syllabi ?? attrs.syllabi ?? null,
+    embedding: current.embedding ?? attrs.embedding ?? null,
   });
   return false;
 }
@@ -180,7 +243,10 @@ const sharesAuthor = (a, b) => {
  * Each node keeps only its strongest few links, which is what separates a map
  * you can read from a ball of yarn.
  */
-function weave(g, { maxLinks = MAX_LINKS_PER_NODE, minLink = MIN_LINK, skipSeedPairs = true } = {}) {
+function weave(
+  g,
+  { maxLinks = MAX_LINKS_PER_NODE, minLink = MIN_LINK, skipSeedPairs = true, embedWeight = mapEmbedWeight(g) } = {},
+) {
   const nodes = g.mapNodes((id, attrs) => ({
     id,
     vector: attrs.vector,
@@ -189,6 +255,7 @@ function weave(g, { maxLinks = MAX_LINKS_PER_NODE, minLink = MIN_LINK, skipSeedP
     shelf: attrs.shelf,
     pages: attrs.pages,
     genres: attrs.genres,
+    embedding: attrs.embedding,
     seed: attrs.seed,
   }));
   const weights = genreWeightsOf(g);
@@ -200,14 +267,35 @@ function weave(g, { maxLinks = MAX_LINKS_PER_NODE, minLink = MIN_LINK, skipSeedP
       if (skipSeedPairs && other.seed) continue; // The seed is already linked to everything.
       // Author nodes carry no shelf, so this falls through to the subject
       // score untouched on author and influence maps.
-      let weight = withShelf(similarity(node.vector, other.vector, node.norm, other.norm), node, other);
-      weight = withGenres(weight, node, other, weights);
-      if (sharesAuthor(node, other)) weight = Math.max(weight, SAME_AUTHOR_LINK);
-      if (weight >= minLink) scored.push({ id: other.id, weight });
+      const base = withShelf(similarity(node.vector, other.vector, node.norm, other.norm), node, other);
+      // Then the description index, where both books are in it, before
+      // genres lift whatever that leaves.
+      const finish = (w) => {
+        const lifted = withGenres(w, node, other, weights);
+        return sharesAuthor(node, other) ? Math.max(lifted, SAME_AUTHOR_LINK) : lifted;
+      };
+      const link = describedLink(base, node, other, embedWeight);
+      const weight = finish(link ? link.weight : base);
+      // What the description did is measured on the finished score, against
+      // the score the link would have had without it, so the panel can take
+      // it back out exactly.
+      const described = link ? { sim: link.sim, delta: weight - finish(base) } : null;
+      if (weight >= minLink) scored.push({ id: other.id, weight, described });
     }
     scored.sort((a, b) => b.weight - a.weight);
-    for (const link of scored.slice(0, maxLinks)) upsertEdge(g, node.id, link.id, link.weight);
+    for (const link of scored.slice(0, maxLinks)) {
+      // What the description did is only recorded where this is the score the
+      // link ends up with; a stronger one already drawn keeps its own account.
+      const extra = link.described && raises(g, node.id, link.id, link.weight) ? describedAttrs(link.described) : null;
+      upsertEdge(g, node.id, link.id, link.weight, extra);
+    }
   }
+}
+
+/** Whether a weight would replace the one already on a link, the way upsertEdge decides. */
+function raises(g, a, b, weight) {
+  const edge = g.edge(a, b);
+  return !edge || Math.max(0.02, Math.min(1, weight)) > g.getEdgeAttribute(edge, 'weight');
 }
 
 /**
@@ -242,7 +330,13 @@ async function addGenreOverlay(g, ctx, weaveOptions = {}) {
   g.forEachEdge((edge, attrs, source, target) => {
     if (attrs.influence) return; // An influence claim already outranks anything a genre could add.
     const lifted = withGenres(attrs.weight, g.getNodeAttributes(source), g.getNodeAttributes(target), weights);
-    if (lifted > attrs.weight) g.mergeEdgeAttributes(edge, { weight: Math.min(1, lifted), genres: true });
+    if (lifted <= attrs.weight) return;
+    const change = { weight: Math.min(1, lifted), genres: true };
+    // A lift closes a share of the gap to 1, so it closes the same share of
+    // whatever the description had added or taken away; what the panel takes
+    // back out has to shrink to match.
+    if (attrs.describedDelta) change.describedDelta = (attrs.describedDelta * (1 - change.weight)) / (1 - attrs.weight);
+    g.mergeEdgeAttributes(edge, change);
   });
   weave(g, weaveOptions);
   ctx.update(g);
@@ -345,6 +439,144 @@ async function addLineageOverlay(g, ctx, { seedId = null } = {}) {
   if (grown) weave(g);
   if (drawn || grown) ctx.update(g, { grown });
   return drawn;
+}
+
+// How many books a book's map may bring with it because their descriptions
+// read like its own, and how alike they must read: as a share of the way from
+// a random pair to a typical book and its closest neighbour (see
+// `calibratedAt`), so it means the same whichever curve the manifest draws.
+// At 0.7 nearly every map filled all six places; at 0.8 a map gets three or
+// four, and more of them turn out to share a narrow genre with the seed, with
+// no lineage partner lost.
+const DESCRIBED_GUESTS = 6;
+const DESCRIBED_GUEST_FLOOR = 0.8;
+
+/**
+ * Lays the description index over a map of books. Every book on the map that
+ * the index covers gets its vector, every link between two of them is
+ * re-scored with what their descriptions say — up or down — and the weave
+ * runs again so a pair the catalogue kept apart can be joined. A book the
+ * index doesn't cover keeps every link it had.
+ *
+ * On a book's own map, the books whose descriptions read most like the seed's
+ * are brought onto the map too, even when no shared subject put them there:
+ * the same move the lineage overlay makes, for a different reason.
+ *
+ * Returns how many books were found in the index, or null if there is no
+ * index, in which case nothing at all has changed.
+ */
+async function addEmbeddingOverlay(g, ctx, { seedId = null, weaveOptions = {} } = {}) {
+  const index = await embeddingIndex();
+  if (!index) return null;
+  ctx.check();
+
+  const keys = g
+    .filterNodes((_id, attrs) => attrs.kind === 'book' && /^OL\d+W$/.test(attrs.key || ''))
+    .map((id) => g.getNodeAttribute(id, 'key'));
+  if (!keys.length) return 0;
+
+  const found = await vectorsFor(keys);
+  ctx.check();
+
+  // Books drawn after the index had already been read for them arrived with
+  // their vectors and were woven with them; only the rest change anything.
+  let landed = 0;
+  let fresh = 0;
+  g.forEachNode((id, attrs) => {
+    const entry = attrs.kind === 'book' ? found.get(attrs.key) : null;
+    if (!entry) return;
+    landed += 1;
+    if (attrs.embedding === entry) return;
+    g.setNodeAttribute(id, 'embedding', entry);
+    fresh += 1;
+  });
+
+  if (fresh && landed >= 2) rescoreDescribed(g, weaveOptions.embedWeight ?? mapEmbedWeight(g));
+
+  let grown = false;
+  if (seedId && g.hasNode(seedId)) grown = await addDescribedGuests(g, ctx, seedId);
+
+  if ((fresh && landed >= 2) || grown) {
+    weave(g, weaveOptions);
+    ctx.update(g, grown ? { grown } : {});
+  }
+  return landed;
+}
+
+/**
+ * Folds the description into every link drawn before the vectors arrived.
+ * A link that already carries the description's account — woven after the
+ * vectors were known — is left alone, so nothing is counted twice.
+ */
+function rescoreDescribed(g, embedWeight = mapEmbedWeight(g)) {
+  g.forEachEdge((edge, attrs, source, target) => {
+    if (attrs.influence || attrs.described != null) return;
+    const a = g.getNodeAttributes(source);
+    const b = g.getNodeAttributes(target);
+    const link = describedLink(attrs.weight, a, b, embedWeight);
+    if (!link) return;
+    let weight = Math.max(0.02, Math.min(1, link.weight));
+    // Two books by the same hand stay linked at least as strongly as the
+    // weave would link them, whatever their blurbs say.
+    if (sharesAuthor(a, b)) weight = Math.max(weight, Math.min(attrs.weight, SAME_AUTHOR_LINK));
+    g.mergeEdgeAttributes(edge, { weight, ...describedAttrs({ sim: link.sim, delta: weight - attrs.weight }) });
+  });
+}
+
+/**
+ * The seed's closest neighbours in the index that aren't drawn yet, read back
+ * from Open Library and added.
+ *
+ * The neighbour list says who to consider, not who qualifies. Its stored
+ * similarities were measured on the full vectors when the index was built,
+ * which isn't quite the measure the calibration describes, and the two can
+ * disagree on both sides of the floor. So every candidate is measured here the
+ * way every link on the map is, on the stored vectors — usually in shards the
+ * map has already read — and only the books that pass are asked for. Nothing
+ * is fetched to be thrown away, and nothing that qualifies is passed over
+ * because its stored similarity said otherwise.
+ */
+async function addDescribedGuests(g, ctx, seedId) {
+  const seed = g.getNodeAttributes(seedId);
+  const floor = calibratedAt(DESCRIBED_GUEST_FLOOR);
+  const listed = (seed.embedding?.neighbours || []).filter((n) => n.key !== seed.key && !g.hasNode(bookId(n.key)));
+  if (floor == null || !listed.length) return false;
+
+  const vectors = await vectorsFor(listed.map((n) => n.key));
+  ctx.check();
+  const invited = listed
+    .filter((n) => vectors.has(n.key))
+    .map((n) => {
+      const embedding = vectors.get(n.key);
+      // The same blurb twice is a series' other volume or a second record of
+      // the same book, not a book described alike; it's not what a guest is for.
+      const echo = cosine(seed.embedding, embedding) > NEAR_IDENTICAL;
+      return { key: n.key, embedding, sim: echo ? null : describedAlike(seed.embedding, embedding) };
+    })
+    .filter((r) => r.sim != null && r.sim >= floor)
+    .sort((a, b) => b.sim - a.sim)
+    .slice(0, DESCRIBED_GUESTS);
+  if (!invited.length) return false;
+
+  let books = [];
+  try {
+    books = await ol.booksByKeys(invited.map((r) => r.key));
+  } catch (err) {
+    rethrowStale(err);
+  }
+  ctx.check();
+
+  let grown = false;
+  for (const { key, embedding, sim } of invited) {
+    const book = books.find((b) => b.key === key);
+    const id = bookId(key);
+    // Another overlay may have brought it while this one was waiting.
+    if (!book || g.hasNode(id)) continue;
+    upsertNode(g, id, bookNode(book, Math.max(0.2, 0.6 * sim), 1, { describedGuest: true, embedding }));
+    upsertEdge(g, seedId, id, Math.max(MIN_LINK, 0.55 * sim), { described: sim, describedOnly: true });
+    grown = true;
+  }
+  return grown;
 }
 
 /** What two nodes have in common, in words, for the details panel. */
@@ -505,28 +737,43 @@ export async function buildBookMap(key, ctx) {
   const tally = tallyBooks(lists, { exclude: new Set([seed.key]) });
   const topWeight = Math.max(...[...tally.values()].map((e) => e.weight), 0.001);
 
-  const seedShelf = { shelf: parseShelf(seed.lcc, seed.ddc), pages: seed.pages ?? null };
+  // Which books make the map is decided by the catalogue alone. The
+  // description index is only in memory for books read earlier in the
+  // session, and what was browsed before shouldn't change what this map
+  // holds; the vectors that are at hand do adjust the links of the books
+  // chosen, and the overlay below catches up the rest.
+  const seedShelf = { shelf: parseShelf(seed.lcc, seed.ddc), pages: seed.pages ?? null, embedding: knownVector(seed.key) };
 
   const ranked = [...tally.values()]
     .map((entry) => {
       const vector = vectorOf(entry.book.subjects, subjectCounts);
       const overlap = similarity(seedVector, vector, seedNorm, normOf(vector));
       const spread = entry.weight / topWeight;
-      const candidate = { shelf: parseShelf(entry.book.lcc, entry.book.ddc), pages: entry.book.pages ?? null };
-      let score = withShelf(0.62 * overlap + 0.38 * spread, seedShelf, candidate);
+      const candidate = {
+        shelf: parseShelf(entry.book.lcc, entry.book.ddc),
+        pages: entry.book.pages ?? null,
+        embedding: knownVector(entry.book.key),
+      };
+      const base = withShelf(0.62 * overlap + 0.38 * spread, seedShelf, candidate);
       // Another book by the same hand belongs on the map even when the
       // cataloguing doesn't quite agree.
-      if (sharesAuthor(seed, entry.book)) score = Math.max(score, 0.55);
-      return { ...entry, score };
+      const finish = (w) => (sharesAuthor(seed, entry.book) ? Math.max(w, 0.55) : w);
+      const link = describedLink(base, seedShelf, candidate);
+      const score = finish(link ? link.weight : base);
+      // Measured on the link as drawn, against the link as it would be drawn
+      // without the index, so the panel can take it back out exactly.
+      const described = link ? { sim: link.sim, delta: Math.max(0.1, score) - Math.max(0.1, finish(base)) } : null;
+      return { ...entry, score, catalogue: finish(base), described };
     })
-    .sort((a, b) => b.score - a.score || b.book.editions - a.book.editions)
-    .slice(0, BOOK_NEIGHBOURS);
+    .sort((a, b) => b.catalogue - a.catalogue || b.book.editions - a.book.editions)
+    .slice(0, BOOK_NEIGHBOURS)
+    .sort((a, b) => b.score - a.score || b.book.editions - a.book.editions);
 
   const best = ranked[0]?.score || 1;
   for (const entry of ranked) {
     const id = bookId(entry.book.key);
     upsertNode(g, id, bookNode(entry.book, Math.min(1, entry.score / best), 1, { matches: entry.matches }));
-    upsertEdge(g, seedId, id, Math.max(0.1, entry.score));
+    upsertEdge(g, seedId, id, Math.max(0.1, entry.score), entry.described ? describedAttrs(entry.described) : null);
   }
 
   ctx.progress('Connecting the map');
@@ -535,8 +782,15 @@ export async function buildBookMap(key, ctx) {
 
   // Wikidata's genres are a third opinion from a slower, busier service, so
   // the map is drawn from the catalogue first and lifted once they arrive.
+  // The description index is a static file and usually lands first.
+  const described = addEmbeddingOverlay(g, ctx, { seedId }).catch(() => {});
   addGenreOverlay(g, ctx).catch(() => {});
-  addLineageOverlay(g, ctx, { seedId }).catch(() => {});
+  const lineage = addLineageOverlay(g, ctx, { seedId }).catch(() => {});
+  // Books lineage brings along can be in the index too; once both overlays
+  // are done, they're looked up and woven in. Costs nothing if there are none.
+  Promise.all([described, lineage])
+    .then(() => addEmbeddingOverlay(g, ctx))
+    .catch(() => {});
 
   return { graph: g, seedId, seed, seedLabel: seed.title, seedSubtitle: ol.byline(seed), subjects: picks };
 }
@@ -763,6 +1017,7 @@ export async function buildSubjectMap(subjects, ctx) {
   weave(g, { skipSeedPairs: false, maxLinks: 7 });
   ctx.update(g, { centerId: null });
 
+  addEmbeddingOverlay(g, ctx, { weaveOptions: { skipSeedPairs: false, maxLinks: 7 } }).catch(() => {});
   addGenreOverlay(g, ctx, { skipSeedPairs: false, maxLinks: 7 }).catch(() => {});
   addLineageOverlay(g, ctx).catch(() => {});
 
@@ -972,6 +1227,7 @@ export async function buildCollectionMap(kind, qid, ctx) {
   // On a genre map every book shares the seed genre, which the rarity weighting
   // reads as common ground; what the overlay adds is the second genre two of
   // them share. On an award or theme map it adds the genres outright.
+  addEmbeddingOverlay(g, ctx, { weaveOptions: { skipSeedPairs: false, maxLinks: 7 } }).catch(() => {});
   addGenreOverlay(g, ctx, { skipSeedPairs: false, maxLinks: 7 }).catch(() => {});
   addLineageOverlay(g, ctx).catch(() => {});
 
@@ -1016,10 +1272,142 @@ export async function buildTrendingMap(ctx) {
   ctx.progress('Connecting the map');
   weave(g, { skipSeedPairs: false, maxLinks: 7 });
   ctx.update(g, { centerId: null });
+  addEmbeddingOverlay(g, ctx, { weaveOptions: { skipSeedPairs: false, maxLinks: 7 } }).catch(() => {});
   addGenreOverlay(g, ctx, { skipSeedPairs: false, maxLinks: 7 }).catch(() => {});
   addLineageOverlay(g, ctx).catch(() => {});
 
   return { graph: g, seedId: null, seedLabel: 'this week', trending: { listed: works.length, drawn: chosen.length } };
+}
+
+// ---------- Books described alike ----------
+
+// The seed's own neighbour list is 24 long. Reaching further means reading
+// the neighbours' neighbours, which live in other shards: measured live,
+// Neuromancer's map read about 4.6 MB of index with 45 candidates, and
+// 1.3 MB with 30, lookup table included.
+const LIKE_BOOKS = 24;
+// A few more are asked for than drawn, since some won't come back from Open Library.
+const LIKE_CANDIDATES = 30;
+// On this map the description is the point, so it outweighs the catalogue.
+// Subject links are still part of every score, and still drawn.
+const LIKE_WEIGHT = 0.75;
+// How alike a book found through another book's neighbours has to read to
+// the seed itself, as a share of the way from a random pair to a closest
+// neighbour (see `calibratedAt`): about where only one random pair in ten
+// reaches, on the index as built.
+const LIKE_FLOOR = 0.3;
+
+/**
+ * The books whose catalogue descriptions read most like this one's, from the
+ * description index's neighbour lists: the seed's own, then, if that's short
+ * of a map, its closest neighbours' neighbours. Nothing here is searched; the
+ * lists were worked out when the index was built, and the books are read back
+ * from Open Library by ID so they can be linked like any other map.
+ */
+export async function buildLikeMap(key, ctx) {
+  ctx.progress('Opening the description index');
+  const index = await embeddingIndex();
+  ctx.check();
+  if (!index) {
+    throw new EmptyMapError(
+      "The description index isn't available, so there's nothing to compare descriptions against. Every other map works without it — try this book's own map.",
+    );
+  }
+
+  ctx.progress('Looking up the book');
+  let seed;
+  let seedVectors;
+  try {
+    [seed, seedVectors] = await Promise.all([ol.bookByKey(key), vectorsFor([key])]);
+  } catch (err) {
+    if (err.notFound) throw new EmptyMapError(`Open Library has no work with the ID ${key}. Search for the title instead.`);
+    throw err;
+  }
+  ctx.check();
+  const seedEntry = seedVectors.get(key);
+  if (!seedEntry) {
+    throw new EmptyMapError(
+      `“${seed.title}” isn't in the description index. It covers ${index.rows >= 1000 ? `about ${(Math.round(index.rows / 1000) * 1000).toLocaleString('en')}` : index.rows} well-known works, read from their Open Library descriptions and subjects, so many books aren't in it. Its own map, from its subjects, works for any book.`,
+    );
+  }
+
+  const g = new Graph({ type: 'undirected' });
+  g.setAttribute('embedWeight', LIKE_WEIGHT);
+  const seedId = bookId(seed.key);
+  g.addNode(seedId, bookNode(seed, 1, 0, { seed: true, embedding: seedEntry }));
+  ctx.update(g, { fresh: true, centerId: seedId });
+
+  // The seed's own neighbours first, then theirs, closest first, until there
+  // are enough to choose from.
+  ctx.progress('Reading the books described like it');
+  const hops = new Map(seedEntry.neighbours.filter((n) => n.key !== key).map((n) => [n.key, 1]));
+  if (hops.size < LIKE_CANDIDATES) {
+    const first = await vectorsFor([...hops.keys()]);
+    ctx.check();
+    for (const n of seedEntry.neighbours) {
+      for (const m of first.get(n.key)?.neighbours || []) {
+        if (hops.size >= LIKE_CANDIDATES) break;
+        if (m.key !== key && !hops.has(m.key)) hops.set(m.key, 2);
+      }
+    }
+  }
+  if (!hops.size) {
+    throw new EmptyMapError(`The description index lists no books near “${seed.title}”.`);
+  }
+
+  // Everything is measured against the seed the same way, on the stored
+  // vectors, so a neighbour's neighbour is placed by how close it is to the
+  // seed rather than to whichever book found it.
+  const vectors = await vectorsFor([...hops.keys()]);
+  ctx.check();
+  // The seed's own neighbours are kept whatever they score — they are the
+  // closest the index has — but a neighbour's neighbour has to earn its place.
+  const floor = calibratedAt(LIKE_FLOOR, index);
+  const ranked = [...hops.keys()]
+    .filter((k) => vectors.has(k))
+    .map((k) => ({ key: k, hop: hops.get(k), sim: describedAlike(seedEntry, vectors.get(k)) }))
+    .filter((r) => r.sim != null && (r.hop === 1 || r.sim >= floor))
+    .sort((a, b) => b.sim - a.sim)
+    .slice(0, LIKE_CANDIDATES);
+
+  ctx.progress(`Looking up ${ranked.length} books on Open Library`);
+  const books = await ol.booksByKeys(ranked.map((r) => r.key));
+  ctx.check();
+  const byKey = new Map(books.map((b) => [b.key, b]));
+  const chosen = ranked.filter((r) => byKey.has(r.key)).slice(0, LIKE_BOOKS);
+  if (!chosen.length) {
+    throw new EmptyMapError(`Open Library returned none of the books described like “${seed.title}”. Try again in a moment.`);
+  }
+
+  const seedNode = g.getNodeAttributes(seedId);
+  const best = Math.max(0.01, chosen[0].sim);
+  for (const { key: k, hop, sim } of chosen) {
+    const id = bookId(k);
+    const node = bookNode(byKey.get(k), Math.max(0.15, Math.min(1, sim / best)), hop, { embedding: vectors.get(k) });
+    upsertNode(g, id, node);
+    const catalogue = withShelf(similarity(seedNode.vector, node.vector, seedNode.norm, node.norm), seedNode, node);
+    const link = describedLink(catalogue, seedNode, node, LIKE_WEIGHT);
+    // The delta is measured between the clamped values, as drawn, so taking
+    // it back out gives exactly the catalogue's link.
+    const drawn = Math.max(0.1, link?.weight ?? catalogue);
+    upsertEdge(g, seedId, id, drawn, link ? describedAttrs({ sim: link.sim, delta: drawn - Math.max(0.1, catalogue) }) : null);
+  }
+
+  ctx.progress('Connecting the map');
+  weave(g);
+  ctx.update(g, { centerId: seedId });
+
+  addGenreOverlay(g, ctx).catch(() => {});
+  addLineageOverlay(g, ctx).catch(() => {});
+
+  return {
+    graph: g,
+    seedId,
+    seed,
+    seedLabel: seed.title,
+    seedSubtitle: ol.byline(seed),
+    like: { drawn: chosen.length, direct: chosen.filter((c) => c.hop === 1).length },
+  };
 }
 
 // ---------- Influence maps ----------
@@ -1173,7 +1561,7 @@ export async function buildInfluenceMap(key, ctx) {
 const EXPAND_SUBJECTS = 3;
 
 /** Books filed under a book's own most distinctive subjects. Shared with the details panel. */
-export async function relatedBooks(book, ctx, { subjects = 3, perSubject = 30, limit = 12 } = {}) {
+export async function relatedBooks(book, ctx, { subjects = 3, perSubject = 30, limit = 12, embedWeight = EMBED_WEIGHT } = {}) {
   const picks = distinctiveSubjects(book.subjects, subjectCounts, subjects);
   if (!picks.length) return [];
   const lists = await gatherBySubjects(picks, ctx, { perSubject });
@@ -1187,32 +1575,70 @@ export async function relatedBooks(book, ctx, { subjects = 3, perSubject = 30, l
   const tally = tallyBooks(lists, { exclude: new Set([book.key]) });
   const topWeight = Math.max(...[...tally.values()].map((e) => e.weight), 0.001);
 
-  return [...tally.values()]
+  const byScore = (a, b) => b.score - a.score || b.book.editions - a.book.editions;
+  const ranked = [...tally.values()]
     .map((entry) => {
       const other = vectorOf(entry.book.subjects, subjectCounts);
       const overlap = similarity(vector, other, norm, normOf(other));
       const to = { shelf: parseShelf(entry.book.lcc, entry.book.ddc), pages: entry.book.pages ?? null };
       return { book: entry.book, score: withShelf(0.62 * overlap + 0.38 * (entry.weight / topWeight), from, to) };
     })
-    .sort((a, b) => b.score - a.score || b.book.editions - a.book.editions)
-    .slice(0, limit);
+    .sort(byScore);
+
+  // A map that doesn't weigh descriptions (a path) has nothing to gain from
+  // the index, so it isn't asked.
+  if (!(embedWeight > 0)) return ranked.slice(0, limit);
+
+  // The description index re-ranks the front of the list, where it can move
+  // something in or out of what's shown. Only that far, so a panel list costs
+  // a few shards — usually ones the map already loaded — rather than one for
+  // every book under three subjects.
+  const front = ranked.slice(0, limit + 8);
+  const vectors = await vectorsFor([book.key, ...front.map((r) => r.book.key)]);
+  ctx.check();
+  const mine = { embedding: vectors.get(book.key) };
+  let moved = false;
+  for (const row of front) {
+    const described = describedLink(row.score, mine, { embedding: vectors.get(row.book.key) }, embedWeight);
+    if (!described) continue;
+    row.score = described.weight;
+    row.described = described.sim;
+    row.describedDelta = described.delta;
+    moved = true;
+  }
+  if (moved) ranked.sort(byScore);
+  return ranked.slice(0, limit);
 }
 
 export async function expandNode(g, id, ctx, limit = 10) {
   const node = g.getNodeAttributes(id);
 
   if (node.kind === 'book') {
-    const found = await relatedBooks(node, ctx, { subjects: EXPAND_SUBJECTS, perSubject: 30, limit: 40 });
+    const found = await relatedBooks(node, ctx, {
+      subjects: EXPAND_SUBJECTS,
+      perSubject: 30,
+      limit: 40,
+      embedWeight: mapEmbedWeight(g),
+    });
     let added = 0;
-    for (const { book, score } of found) {
+    for (const row of found) {
+      const { book, score } = row;
       const otherId = bookId(book.key);
-      if (g.hasNode(otherId)) {
-        upsertEdge(g, id, otherId, Math.max(0.12, score));
-      } else if (added < limit) {
+      const known = g.hasNode(otherId);
+      if (!known && added >= limit) continue;
+      if (!known) {
         upsertNode(g, otherId, bookNode(book, Math.max(0.15, (node.score ?? 0.5) * score), (node.hop ?? 1) + 1));
-        upsertEdge(g, id, otherId, Math.max(0.12, score));
         added += 1;
       }
+      // A score the description has already been blended into says so, and
+      // only where it's the score the link ends up with, so a later pass
+      // over the map doesn't blend it in a second time.
+      const weight = Math.max(0.12, score);
+      const described =
+        row.described != null && raises(g, id, otherId, weight)
+          ? { described: row.described, describedDelta: weight - Math.max(0.12, score - row.describedDelta) }
+          : null;
+      upsertEdge(g, id, otherId, weight, described);
     }
     weave(g, { skipSeedPairs: false });
     g.setNodeAttribute(id, 'expanded', true);
@@ -1311,7 +1737,22 @@ export async function attachNode(g, hubId, item, ctx) {
     }
   }
 
-  upsertEdge(g, hubId, id, Math.max(0.2, item.score ?? 0.4));
+  // Its vector, if the index has one, so the weave can read its description.
+  if (item.kind !== 'author' && !g.getNodeAttribute(id, 'embedding')) {
+    const found = await vectorsFor([item.key]);
+    ctx.check();
+    if (found.get(item.key)) g.setNodeAttribute(id, 'embedding', found.get(item.key));
+  }
+
+  // A score from the panel's list may have the description blended in
+  // already; if so the link says so, as the weave's do, so a later pass over
+  // the map doesn't blend it in again.
+  const weight = Math.max(0.2, item.score ?? 0.4);
+  const described =
+    item.described != null && item.describedDelta != null && raises(g, hubId, id, weight)
+      ? { described: item.described, describedDelta: weight - Math.max(0.2, item.score - item.describedDelta) }
+      : null;
+  upsertEdge(g, hubId, id, weight, described);
   weave(g, { skipSeedPairs: false });
   return id;
 }
@@ -1513,12 +1954,16 @@ function corridorGraph(g, path, ends, { perStep = 6, max = 64 } = {}) {
   }
 
   const out = new Graph({ type: 'undirected' });
+  // Nor when it's grown later.
+  out.setAttribute('embedWeight', 0);
   for (const [id, meta] of keep) {
     out.addNode(id, { ...g.getNodeAttributes(id), score: meta.score, hop: meta.hop });
   }
   g.forEachEdge((_edge, attrs, source, target) => {
     if (keep.has(source) && keep.has(target)) upsertEdge(out, source, target, attrs.weight);
   });
+  // A route follows the catalogue's links, so the map drawn around it is
+  // linked the same way, whatever the description index says.
   weave(out, { skipSeedPairs: false, maxLinks: 5 });
 
   out.mergeNodeAttributes(ends.a, { seed: true, anchor: 'start', score: 1 });
