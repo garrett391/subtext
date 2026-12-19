@@ -166,7 +166,7 @@ export function itemForName(name) {
   });
 }
 
-// ---------- Collections: genres, awards, themes ----------
+// ---------- Collections: genres, awards, themes, settings ----------
 
 // A particular work's description opens with its year or its form — "1980
 // graphic novel by Art Spiegelman" — where a category's opens with the
@@ -202,6 +202,16 @@ const COLLECTIONS = {
     prefer: null,
     works: true,
   },
+  // Where a story takes place (P840): real places and invented ones alike,
+  // London and Middle-earth. Recorded on about seven thousand books with an
+  // Open Library record, the famous ones down to the house — Thornfield Hall.
+  setting: {
+    property: 'P840',
+    reject: /disambiguation|family name|given name|film|television|video game|album|song|band|football|club|\bteam\b/i,
+    prefer:
+      /\b(city|capital|country|town|village|island|archipelago|region|state|province|county|borough|district|neighbou?rhood|continent|planet|moon|desert|mountain|river|sea|ocean|kingdom|empire|metropolis|municipality|commune|fictional (place|location|city|country|planet|world|island|town|realm|universe))\b/i,
+    works: false,
+  },
 };
 
 export const isCollectionKind = (kind) => Object.prototype.hasOwnProperty.call(COLLECTIONS, kind);
@@ -218,11 +228,12 @@ function describedAs(spec, hit) {
 function kindOfHit(hit) {
   if (describedAs(COLLECTIONS.award, hit)) return 'award';
   if (describedAs(COLLECTIONS.genre, hit)) return 'genre';
+  if (describedAs(COLLECTIONS.setting, hit)) return 'setting';
   return null;
 }
 
 /**
- * A genre, award or theme named in a URL rather than identified. The same name
+ * A genre, award, theme or setting named in a URL rather than identified. The same name
  * usually sits on several items, so the description decides; failing that,
  * Wikidata's own first choice, since a name typed out in full is usually exact.
  */
@@ -240,7 +251,7 @@ export function collectionByName(kind, name) {
 }
 
 /**
- * Genres and awards matching what's being typed, for the search box. Themes
+ * Genres, awards and places matching what's being typed, for the search box. Themes
  * are left out on purpose: nearly any item on Wikidata could be one, so
  * offering them would mean offering a map for every name that matched.
  * Returns `[{ kind, qid, label, description }]`, empty when nothing fits or
@@ -256,6 +267,9 @@ export function searchCollections(query, limit = 3) {
     for (const hit of hits) {
       const kind = kindOfHit(hit);
       if (!kind || !hit.id || !hit.label) continue;
+      // A place comes in layers — Tokyo the city, Tokyo's special wards, the
+      // ward area of Tokyo — and the first Wikidata offers is the one meant.
+      if (kind === 'setting' && out.some((o) => o.kind === 'setting')) continue;
       out.push({ kind, qid: hit.id, label: hit.label, description: hit.description || '' });
       if (out.length >= limit) break;
     }
@@ -428,6 +442,10 @@ export function workFacts(key) {
           ?item wdt:P921 ?value .
           BIND("theme" AS ?type)
         } UNION {
+          ?item wdt:P840 ?value .
+          OPTIONAL { ?value wikibase:sitelinks ?fame }
+          BIND("setting" AS ?type)
+        } UNION {
           ?item p:P166 ?claim .
           ?claim ps:P166 ?value .
           MINUS { ?claim wikibase:rank wikibase:DeprecatedRank }
@@ -473,12 +491,14 @@ export function workFacts(key) {
       country: '',
       genres: [],
       themes: [],
+      settings: [],
       awards: [],
       series: null,
     };
     if (!qid) return facts;
 
     const awards = new Map();
+    const settings = new Map();
     const languages = [];
     for (const row of rows) {
       if (qidOf(value(row, 'item')) !== qid) continue;
@@ -505,6 +525,7 @@ export function workFacts(key) {
       else if (type === 'country') facts.country = facts.country || label;
       else if (type === 'genre' && !facts.genres.some((g) => g.qid === valueQid)) facts.genres.push({ qid: valueQid, label });
       else if (type === 'theme' && !facts.themes.some((t) => t.qid === valueQid)) facts.themes.push({ qid: valueQid, label });
+      else if (type === 'setting') settings.set(valueQid, { qid: valueQid, label, fame: Number(value(row, 'fame')) || 0 });
       else if (type === 'series' && !facts.series) {
         facts.series = { qid: valueQid, label, ordinal: Number(value(row, 'ordinal')) || null };
       } else if (type === 'award') {
@@ -524,6 +545,11 @@ export function workFacts(key) {
     facts.awards = [...awards.values()]
       .sort((a, b) => b.fame - a.fame || (a.year ?? 9999) - (b.year ?? 9999))
       .map(({ qid: id, label, year }) => ({ qid: id, label, year }));
+
+    // Pride and Prejudice is set in a dozen places, down to the houses. The
+    // ones more of the world has heard of come first, so a map of them is a
+    // map with something on it: Hertfordshire before Netherfield.
+    facts.settings = [...settings.values()].sort((a, b) => b.fame - a.fame).map(({ qid: id, label }) => ({ qid: id, label }));
     return facts;
   });
 }

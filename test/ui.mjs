@@ -74,6 +74,7 @@ await test('selecting a dot shows the book, its subjects and its neighbours', as
     'the award pill is missing',
   );
   assert.ok([...$('panel').querySelectorAll('.themes .tag')].some((b) => b.textContent === 'vigilantism'), 'the theme pill is missing');
+  assert.ok([...$('panel').querySelectorAll('.settings .tag')].some((b) => b.textContent === 'New York City'), 'the setting pill is missing');
 });
 
 await test('arrow keys walk the map from dot to dot', async () => {
@@ -422,6 +423,59 @@ await test('Wikidata’s book-to-book claims reach the map and the panel', async
   await settle(1500);
   assert.match($('panel').querySelector('.panel-title').textContent, /Nineteen Eighty-Four/);
   assert.match(text(), /Led to/);
+});
+
+await test('a place on a book opens a map of everything set there', async () => {
+  window.location.hash = '#book/OL1W';
+  await settle(4000);
+  const dot = [...window.document.querySelectorAll('.nodes g.node')].find((n) => (n.getAttribute('aria-label') || '').startsWith('Watchmen'));
+  dot.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await settle(1500);
+  const pill = [...$('panel').querySelectorAll('.settings .tag')].find((b) => b.textContent === 'New York City');
+  assert.ok(pill, 'no setting pill');
+  pill.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await settle(4000);
+  assert.equal(window.location.hash, '#setting/Q60');
+  assert.equal($('map-title').textContent, 'Books set in New York City');
+  assert.match(text(), /are set here/);
+  assert.match(text(), /Maus/);
+
+  const maus = [...window.document.querySelectorAll('.nodes g.node')].find((n) => (n.getAttribute('aria-label') || '').startsWith('Maus'));
+  maus.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await settle(1500);
+  assert.match(text(), /Wikidata records it as set in New York City\./);
+
+  // Named in the address bar, a place resolves the way a genre does.
+  window.location.hash = '#setting/q/London';
+  await settle(4000);
+  assert.equal(window.location.hash, '#setting/Q84');
+  assert.match($('map-title').textContent, /Books set in London/);
+});
+
+await test('the search box offers a place as the books set there', async () => {
+  const input = $('search').querySelector('input');
+  input.focus();
+  input.value = 'london';
+  input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await settle(1200);
+  const options = [...window.document.querySelectorAll('[role="option"]')].map((o) => o.textContent);
+  const option = [...window.document.querySelectorAll('[role="option"]')].find((o) => o.textContent.includes('Books set in London'));
+  assert.ok(option, `got ${JSON.stringify(options)}`);
+  assert.match(option.textContent, /Setting/);
+
+  // Picking it opens the map, not just offers it.
+  window.location.hash = '#book/OL1W';
+  await settle(4000);
+  input.focus();
+  input.value = 'london';
+  input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await settle(1200);
+  const pick = [...window.document.querySelectorAll('[role="option"]')].find((o) => o.textContent.includes('Books set in London'));
+  pick.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
+  pick.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await settle(4000);
+  assert.equal(window.location.hash, '#setting/Q84');
+  input.blur();
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ', with failures above' : ''}\n`);

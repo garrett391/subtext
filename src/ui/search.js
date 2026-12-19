@@ -400,12 +400,12 @@ export function createSearch(root, handlers) {
         label: 'On Wikidata',
         items: collections.map((item) => ({
           type: item.kind,
-          icon: item.kind === 'award' ? 'award' : 'subject',
+          icon: { award: 'award', setting: 'place' }[item.kind] || 'subject',
           qid: item.qid,
           name: item.label,
-          primary: item.label,
+          primary: item.kind === 'setting' ? `Books set in ${item.label}` : item.label,
           detail: item.description,
-          secondary: item.kind === 'award' ? 'Award' : 'Genre',
+          secondary: { award: 'Award', setting: 'Setting' }[item.kind] || 'Genre',
         })),
       };
 
@@ -453,7 +453,7 @@ export function createSearch(root, handlers) {
     if (item.type === 'node') onPickNode(item.id);
     if (item.type === 'book') onPickBook(item.key, item.name);
     if (item.type === 'author') onPickAuthor(item.key, item.name);
-    if (item.type === 'genre' || item.type === 'award') onPickCollection(item.type, item.qid);
+    if (item.type === 'genre' || item.type === 'award' || item.type === 'setting') onPickCollection(item.type, item.qid);
   }
 
   // ---------- Chips ----------

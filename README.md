@@ -2,7 +2,7 @@
 
 Explore books as a map. Search for a book, a writer, or a subject, and Subtext draws a network where things catalogued alike sit close together and share colours.
 
-Book maps, author maps, subject maps, genre maps, award maps, theme maps, and influence maps — who read whom — plus paths that connect any two books.
+Book maps, author maps, subject maps, genre maps, award maps, theme maps, setting maps, and influence maps — who read whom — plus paths that connect any two books.
 
 ## Setup
 
@@ -25,7 +25,8 @@ Open <http://127.0.0.1:5173>.
 - **Double-click** a dot (or use "Show more like this") to grow the map outward from it.
 - **Show me something different** jumps to whatever sits farthest from the dot you selected.
 - Click a subject on any book or writer to map that subject. Click a book under "Best known for" to switch to a book map.
-- Under a book's subjects, up to three rows of pills come from Wikidata: its **genres**, its **themes** (what Wikidata gives as the book's main subject), and the **awards** it won, each with the year. Click any of them to map everything Wikidata files under it — every planetary romance, everything about totalitarianism, every Hugo winner.
+- Under a book's subjects, up to four rows of pills come from Wikidata: its **genres**, its **themes** (what Wikidata gives as the book's main subject), where it is **set**, and the **awards** it won, each with the year. Click any of them to map everything Wikidata files under it — every planetary romance, everything about totalitarianism, everything set in Tokyo, every Hugo winner.
+- Type a place into the search box and it offers **Books set in** that place.
 - A book's line of small print says when it was first published and, if it wasn't English, in what language: *First published 1961 in Polish*. That comes from Wikidata too, because the catalogue's earliest year is usually a reprint's.
 - Where Open Library has no description of a book or a writer, Wikipedia's opening paragraph stands in, credited and linked.
 - The overview panel lists everything on the map, ranked by closeness to your starting point. Tap a row to go to that dot.
@@ -51,7 +52,7 @@ Paths have their own URLs, so `#path/book/OL2163089W/to/book/OL3521805W` can be 
 
 ## How it works
 
-**Data.** [Open Library](https://openlibrary.org) supplies titles, writers, covers, and the subject headings every map is built from. [Wikidata](https://www.wikidata.org) supplies the influence arrows, the links between one book and another, three controlled vocabularies — genres, main subjects, awards — and the year and language a book first appeared in. [Wikipedia](https://en.wikipedia.org) supplies a paragraph of prose where the catalogue has none. None needs a key.
+**Data.** [Open Library](https://openlibrary.org) supplies titles, writers, covers, and the subject headings every map is built from. [Wikidata](https://www.wikidata.org) supplies the influence arrows, the links between one book and another, four controlled vocabularies — genres, main subjects, settings, awards — and the year and language a book first appeared in. [Wikipedia](https://en.wikipedia.org) supplies a paragraph of prose where the catalogue has none. None needs a key.
 
 **Similarity.** Open Library has no "books like this book" endpoint, so similarity is computed rather than looked up. It rests mostly on subjects, with where a book is shelved and how long it is as second opinions. Every work carries a list of subjects, and three things happen to that list before it's usable:
 
@@ -84,6 +85,7 @@ It reaches roughly half a map — four books in ten resolve to an item, five in 
 - *Genre maps* (`#genre/Q2630193`) come from the genre property above.
 - *Award maps* (`#award/Q255032`) come from "award received", which is where Wikidata records that *Dune* won the Hugo Award for Best Novel in 1966. The Hugo, the Nebula, the Booker, the Pulitzer and the Prix Goncourt each have fifty to ninety winners with an Open Library record. Canonical lists are recorded the same way, so *Le Monde's 100 Books of the Century* is an award map too; a number in the name is how one is told from a prize. Where Wikidata recorded the year, the panel lists the winners in the order they won.
 - *Theme maps* (`#theme/Q128135`) come from "main subject": everything Wikidata says is *about* totalitarianism, or orphans, or artificial intelligence, fiction and non-fiction alike. Main subjects are recorded on about a quarter of the books Wikidata links to Open Library, so these maps are smaller and lean towards the well known.
+- *Setting maps* (`#setting/Q84`) come from "narrative location": everything Wikidata says is set in London, or Tokyo, or Middle-earth. About seven thousand books with an Open Library record carry one. London, Paris and New York each run past two hundred, Vienna to about thirty, Tokyo to under twenty, and many cities to none. Wikidata records the setting at whatever grain an editor chose — *Pride and Prejudice* is set in Hertfordshire and also at Netherfield — and a book set in London isn't also filed under England, so a bigger place is not a bigger map. On a book's panel the best-known places come first.
 
 One query returns the works, best known first, judged by how many Wikipedias have an article on each; Open Library's search accepts a batch of work IDs OR'd together, so the top sixty are read back with subjects, call numbers and page counts in two round trips, and then linked the way every other map is linked. Dots are sized by fame rather than by closeness, since every book here answers to the collection equally, and the size is read on a log scale because one book sits on a hundred Wikipedias and most sit on a handful.
 
@@ -109,7 +111,7 @@ The budget counts books opened, not requests: 12 by default, up to 30. Opening a
 
 **Caching.** Results are saved in your browser (IndexedDB) for a week, so maps you've seen load instantly and three free services aren't asked the same question twice. A service that couldn't be reached is the exception: a shrug isn't remembered, so a busy afternoon at Wikidata's query service doesn't leave a map without its genres for a week. Requests are paced at about four a second. You can clear saved results from the info button in the top bar.
 
-**Addresses.** Books and writers live in the URL by their Open Library ID rather than their name, because titles collide constantly, and genres, awards and themes by their Wikidata ID. A URL can also name something instead — `#book/q/Watchmen`, `#author/q/Ursula K. Le Guin`, `#genre/q/planetary romance`, `#award/q/Booker Prize`, `#theme/q/totalitarianism` — which gets resolved once and rewritten to the stable form. Wikidata's one-line descriptions do the disambiguating: "fantasy" is a genre, a film and a band.
+**Addresses.** Books and writers live in the URL by their Open Library ID rather than their name, because titles collide constantly, and genres, awards, themes and settings by their Wikidata ID. A URL can also name something instead — `#book/q/Watchmen`, `#author/q/Ursula K. Le Guin`, `#genre/q/planetary romance`, `#award/q/Booker Prize`, `#theme/q/totalitarianism`, `#setting/q/Tokyo` — which gets resolved once and rewritten to the stable form. Wikidata's one-line descriptions do the disambiguating: "fantasy" is a genre, a film and a band.
 
 ## Project structure
 

@@ -473,7 +473,7 @@ await test('a genre with nothing under it says so', async () => {
   await assert.rejects(() => buildCollectionMap('genre', 'Q999', ctx), /files nothing/i);
 });
 
-console.log('\nAward and theme maps');
+console.log('\nAward, theme and setting maps');
 
 await test('an award map draws the winners, each with the year it won', async () => {
   const hugo = await buildCollectionMap('award', 'Q9', ctx);
@@ -493,6 +493,15 @@ await test('a theme map draws everything with that main subject', async () => {
   assert.equal(totalitarianism.graph.getNodeAttribute(bookId('OL7W'), 'awarded'), null);
 });
 
+await test('a setting map draws everything Wikidata says is set there', async () => {
+  const newYork = await buildCollectionMap('setting', 'Q60', ctx);
+  assert.equal(newYork.seedLabel, 'New York City');
+  assert.equal(newYork.collection.kind, 'setting');
+  for (const key of ['OL1W', 'OL5W', 'OL3W']) assert.ok(newYork.graph.hasNode(bookId(key)), `${key} is missing`);
+  assert.ok(!newYork.graph.hasNode(bookId('OL7W')), 'a book set in London turned up in New York');
+  await assert.rejects(() => buildCollectionMap('setting', 'Q999', ctx), /as set in/);
+});
+
 await test('an empty award, and a kind of map that does not exist, both say so', async () => {
   await assert.rejects(() => buildCollectionMap('award', 'Q999', ctx), /records no book/i);
   await assert.rejects(() => buildCollectionMap('shelf', 'Q1', ctx), /doesn't draw maps/i);
@@ -502,10 +511,13 @@ await test('a genre, award or theme named rather than identified is told apart b
   assert.equal((await wd.collectionByName('award', 'hugo award'))?.qid, 'Q9');
   assert.equal((await wd.collectionByName('theme', 'totalitarianism'))?.qid, 'Q11');
   assert.equal((await wd.collectionByName('genre', 'dystopian'))?.qid, 'Q3');
+  assert.equal((await wd.collectionByName('setting', 'london'))?.qid, 'Q84');
   assert.equal(await wd.collectionByName('shelf', 'anything'), null);
 });
 
-await test('the search box is offered genres and awards, never writers or themes', async () => {
+await test('the search box is offered genres, awards and places, never writers or themes', async () => {
+  assert.deepEqual((await wd.searchCollections('london')).map((h) => [h.kind, h.qid]), [['setting', 'Q84']]);
+  assert.deepEqual((await wd.searchCollections('england')).map((h) => [h.kind, h.qid]), [['setting', 'Q21']]);
   assert.deepEqual((await wd.searchCollections('hugo')).map((h) => [h.kind, h.qid]), [['award', 'Q9']]);
   assert.deepEqual((await wd.searchCollections('superhero')).map((h) => [h.kind, h.qid]), [['genre', 'Q1']]);
   assert.deepEqual(await wd.searchCollections('moore'), []);
@@ -528,6 +540,9 @@ await test('reads first publication, language, series and awards in one query', 
   const watchmen = await wd.workFacts('OL1W');
   assert.deepEqual(watchmen.awards, [{ qid: 'Q9', label: 'Hugo Award for Best Graphic Story', year: 1988 }]);
   assert.ok(watchmen.themes.some((t) => t.label === 'vigilantism'));
+  assert.deepEqual(watchmen.settings, [{ qid: 'Q60', label: 'New York City' }]);
+  // The place more of the world has heard of comes first.
+  assert.deepEqual((await wd.workFacts('OL3W')).settings.map((p) => p.label), ['New York City', 'Rego Park']);
   assert.ok(watchmen.genres.some((g) => g.label === 'superhero fiction'));
 });
 

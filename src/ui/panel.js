@@ -246,6 +246,7 @@ export function createPanel(root, actions) {
     const subjectsSlot = h('div');
     const genresSlot = h('div');
     const themesSlot = h('div');
+    const settingsSlot = h('div');
     const awardsSlot = h('div');
     const seriesSlot = h('div');
     const lineageSlot = h('div');
@@ -312,6 +313,7 @@ export function createPanel(root, actions) {
       subjectsSlot,
       genresSlot,
       themesSlot,
+      settingsSlot,
       awardsSlot,
       seriesSlot,
       nodeActions(
@@ -353,7 +355,7 @@ export function createPanel(root, actions) {
       renderMeta,
       prose,
       head,
-      slots: { genres: genresSlot, themes: themesSlot, awards: awardsSlot, series: seriesSlot, article: articleLink },
+      slots: { genres: genresSlot, themes: themesSlot, settings: settingsSlot, awards: awardsSlot, series: seriesSlot, article: articleLink },
     });
 
     if (mapAuthor) {
@@ -438,6 +440,7 @@ export function createPanel(root, actions) {
     const verb = {
       genre: 'Map everything Wikidata files as',
       theme: 'Map everything Wikidata says is about',
+      setting: 'Map everything Wikidata says is set in',
       award: 'Map everything that won',
     }[kind];
     const pills = items.map((item) =>
@@ -484,6 +487,7 @@ export function createPanel(root, actions) {
       const genres = node.genres?.length ? node.genres : facts?.genres || [];
       renderPills(slots.genres, 'Wikidata genres', genres.filter((g) => g.label && !isFormOnly(g.label)).slice(0, 4), 'genre', 'genres');
       renderPills(slots.themes, 'Wikidata themes', (facts?.themes || []).slice(0, 5), 'theme', 'themes');
+      renderPills(slots.settings, 'Set in', (facts?.settings || []).slice(0, 5), 'setting', 'settings');
       renderPills(slots.awards, 'Awards', (facts?.awards || []).slice(0, 4), 'award', 'awards');
 
       if (facts?.series) {

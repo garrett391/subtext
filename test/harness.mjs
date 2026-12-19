@@ -216,6 +216,20 @@ const AWARD_LABELS = { Q9: 'Hugo Award for Best Graphic Story', Q10: 'Pulitzer P
 const AWARDS = { OL1W: [['Q9', 1988]], OL5W: [['Q9', 1987]], OL3W: [['Q10', 1992]] };
 const THEME_LABELS = { Q11: 'totalitarianism', Q12: 'vigilantism' };
 const THEMES = { OL7W: ['Q11'], OL8W: ['Q11'], OL1W: ['Q12'], OL5W: ['Q12'] };
+// Where Wikidata says each story is set, best-known place first in the
+// sitelinks it carries. New York is the home of two books here; the house in
+// Maus is known to nobody, which is why it sorts last.
+const SETTING_LABELS = { Q60: 'New York City', Q84: 'London', Q21: 'England', Q31: 'Rego Park' };
+const SETTING_FAME = { Q60: 200, Q84: 250, Q21: 220, Q31: 3 };
+const SETTING_DESCRIPTIONS = {
+  Q60: 'most populous city in the United States',
+  Q84: 'capital and largest city of England and the United Kingdom',
+  Q21: 'country in north-west Europe, part of the United Kingdom',
+  Q31: 'neighborhood in Queens, New York City',
+};
+// Places come in layers on Wikidata; only the first should be offered.
+const PLACE_LAYERS = [{ id: 'Q8487', label: 'City of London', description: 'city and county within London, England' }];
+const SETTINGS = { OL1W: ['Q60'], OL5W: ['Q60'], OL7W: ['Q84', 'Q21'], OL3W: ['Q31', 'Q60'] };
 const PUBLISHED = { OL1W: '1986-09-01T00:00:00Z', OL4W: '2000-01-01T00:00:00Z', OL7W: '1949-06-08T00:00:00Z', OL9W: '2000-01-01T00:00:00Z' };
 const LANGUAGE = { OL1W: ['Q1860', 'English'], OL4W: ['Q150', 'French'], OL7W: ['Q1860', 'English'] };
 const SERIES = { OL4W: ['Q13', 'Persepolis', 1] };
@@ -303,6 +317,8 @@ export function installFakeNetwork() {
         ...Object.entries(GENRE_LABELS).map(([id, label]) => ({ id, label, description: 'genre of fiction' })),
         ...Object.entries(AWARD_LABELS).map(([id, label]) => ({ id, label, description: 'literary award' })),
         ...Object.entries(THEME_LABELS).map(([id, label]) => ({ id, label, description: 'political system' })),
+        ...Object.entries(SETTING_LABELS).map(([id, label]) => ({ id, label, description: SETTING_DESCRIPTIONS[id] })),
+        ...PLACE_LAYERS,
         ...Object.entries(LABELS).map(([id, label]) => ({ id, label, description: 'writer' })),
         // The books themselves turn up too, described the way Wikidata describes
         // a work, which is how a title is kept from being offered as a genre.
@@ -431,7 +447,7 @@ function bindingsFor(query) {
   if (query.includes('VALUES ?collection')) {
     const qid = /VALUES \?collection \{ wd:(Q\d+) \}/.exec(query)?.[1];
     const property = /ps:(P\d+)/.exec(query)?.[1];
-    const label = GENRE_LABELS[qid] || AWARD_LABELS[qid] || THEME_LABELS[qid];
+    const label = GENRE_LABELS[qid] || AWARD_LABELS[qid] || THEME_LABELS[qid] || SETTING_LABELS[qid];
     if (!property) return label ? [{ collectionLabel: literal(label) }] : [];
 
     // Which works carry the value and, for an award, the year they won it.
@@ -445,6 +461,8 @@ function bindingsFor(query) {
       }
     } else if (property === 'P921') {
       for (const [key, themes] of Object.entries(THEMES)) if (themes.includes(qid)) carriers.set(key, null);
+    } else if (property === 'P840') {
+      for (const [key, places] of Object.entries(SETTINGS)) if (places.includes(qid)) carriers.set(key, null);
     }
 
     const rows = [];
@@ -472,7 +490,7 @@ function bindingsFor(query) {
   // of any real map Wikidata hasn't heard of.
   if (query.includes('wdt:P577')) {
     const key = /"(OL\d+W)"/.exec(query)?.[1];
-    if (!(GENRES[key] || AWARDS[key] || THEMES[key] || PUBLISHED[key] || LANGUAGE[key] || ARTICLES[key])) return [];
+    if (!(GENRES[key] || AWARDS[key] || THEMES[key] || SETTINGS[key] || PUBLISHED[key] || LANGUAGE[key] || ARTICLES[key])) return [];
     const item = ITEM_OF[key] || `Q9${key.replace(/\D/g, '')}`;
     const rows = [];
     const row = (type, extra) => rows.push({ item: entity(item), type: literal(type), ...extra });
@@ -480,6 +498,9 @@ function bindingsFor(query) {
     if (LANGUAGE[key]) row('language', { value: entity(LANGUAGE[key][0]), valueLabel: literal(LANGUAGE[key][1]) });
     for (const [qid, label] of GENRES[key] || []) row('genre', { value: entity(qid), valueLabel: literal(label) });
     for (const qid of THEMES[key] || []) row('theme', { value: entity(qid), valueLabel: literal(THEME_LABELS[qid]) });
+    for (const qid of SETTINGS[key] || []) {
+      row('setting', { value: entity(qid), valueLabel: literal(SETTING_LABELS[qid]), fame: literal(String(SETTING_FAME[qid])) });
+    }
     for (const [qid, year] of AWARDS[key] || []) {
       row('award', { value: entity(qid), valueLabel: literal(AWARD_LABELS[qid]), when: literal(`${year}-01-01T00:00:00Z`), fame: literal('20') });
     }

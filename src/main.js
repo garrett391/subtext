@@ -122,7 +122,8 @@ const enc = encodeURIComponent;
 const WORK_ID = /^OL\d+W$/;
 const AUTHOR_ID = /^OL\d+A$/;
 // Genres, awards and themes are Wikidata items, so they're addressed by
-// Wikidata's ID, under a route named for the kind: #genre, #award, #theme.
+// Wikidata's ID, under a route named for the kind: #genre, #award, #theme,
+// #setting.
 const ITEM_ID = /^Q\d+$/;
 const isCollection = (type) => wd.isCollectionKind(type);
 
@@ -274,6 +275,7 @@ function collectionTitle(kind, label) {
     return isList(label) ? `Books on ${label}` : `Winners of the ${label}`;
   }
   if (kind === 'theme') return `Books about ${label || 'this'}`;
+  if (kind === 'setting') return `Books set in ${label || 'this place'}`;
   return `Books Wikidata files as ${label || 'this genre'}`;
 }
 
@@ -317,7 +319,7 @@ async function resolveRoute(route) {
   if (isCollection(route.type) && route.query) {
     const item = await wd.collectionByName(route.type, route.query);
     if (!item) {
-      const noun = route.type === 'theme' ? 'subject' : route.type;
+      const noun = { theme: 'subject', setting: 'setting' }[route.type] || route.type;
       throw new EmptyMapError(
         `Wikidata has no ${noun} called “${route.query}”. Open any book and pick one of the Wikidata ${noun}s on it.`,
       );
@@ -541,6 +543,8 @@ function collectionMatch(node) {
     else claim = node.awarded ? `Won the ${label} in ${formatYear(node.awarded)}.` : `Won the ${label}.`;
   } else if (kind === 'theme') {
     claim = `Wikidata gives its main subject as ${label}.`;
+  } else if (kind === 'setting') {
+    claim = `Wikidata records it as set in ${label}.`;
   }
   const n = node.sitelinks || 0;
   if (!n) return claim;
@@ -656,6 +660,7 @@ function overviewNote() {
     let carry = 'carry this genre';
     if (kind === 'award') carry = isList(label) ? 'are on this list' : 'won this award';
     else if (kind === 'theme') carry = 'have this as a main subject';
+    else if (kind === 'setting') carry = 'are set here';
     const which = drawn < known ? `The ${drawn} best known are drawn.` : 'All of them are drawn.';
     return `${count} on Wikidata ${carry} and have an Open Library record. ${which} Bigger dots are books Wikipedia covers in more languages. Lines join books catalogued alike.${lineageNote()}`;
   }
@@ -732,6 +737,7 @@ function rankedList() {
     subject: 'Strongest answers to your subjects first.',
     genre: fame,
     theme: fame,
+    setting: fame,
     award: dated ? 'In the order they won.' : fame,
     influence: 'The writers the most lines run through, first.',
   };

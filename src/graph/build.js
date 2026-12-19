@@ -770,7 +770,7 @@ export async function buildSubjectMap(subjects, ctx) {
   };
 }
 
-// ---------- Collection maps: genres, awards, themes ----------
+// ---------- Collection maps: genres, awards, themes, settings ----------
 
 const COLLECTION_BOOKS = 36;
 // Work IDs looked up on Open Library. More than the map holds, because an item
@@ -801,6 +801,11 @@ const COLLECTION_COPY = {
     asking: 'Asking Wikidata what is about this',
     empty: (label) =>
       `Wikidata records no book with an Open Library record as being about “${label}”. It files a main subject on about a quarter of the books it knows; try a subject map instead.`,
+  },
+  setting: {
+    asking: 'Asking Wikidata what is set here',
+    empty: (label) =>
+      `Wikidata records no book with an Open Library record as set in “${label}”. Settings are filed on the well-known corner of the catalogue, and often on the city rather than the country; try a bigger place or a smaller one.`,
   },
 };
 

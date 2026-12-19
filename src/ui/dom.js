@@ -35,6 +35,8 @@ export const icons = {
   // The arrow of descent, which is what an influence claim is.
   influence: svg('<path d="M4 12h13"/><path d="m13 7.5 4.5 4.5-4.5 4.5"/>'),
   // A rosette, for what a book won.
+  // A map pin, for where a story is set.
+  place: svg('<path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>'),
   award: svg('<circle cx="12" cy="9" r="4.6"/><path d="m8.6 12.6-1.6 8 5-2.7 5 2.7-1.6-8"/>'),
 };
 
