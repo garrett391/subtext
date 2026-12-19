@@ -31,10 +31,12 @@ const text = () => $('panel').textContent;
 console.log('\nInterface');
 
 await test('boots to the empty state with examples and the influence sketch', async () => {
+  // A size choice from an earlier visit, which the trending test checks was honoured.
+  window.localStorage.setItem('subtext:size', 'readers');
   await import('../src/main.js');
   await settle(50);
   assert.equal($('empty').hidden, false);
-  assert.equal(window.document.querySelectorAll('.example').length, 5);
+  assert.equal(window.document.querySelectorAll('.example').length, 6);
   assert.ok($('empty-art').querySelectorAll('circle').length > 10, 'no sketch drawn');
   assert.ok($('empty-art').querySelectorAll('path[transform]').length > 0, 'no arrowheads drawn');
   assert.ok($('search').querySelector('input'), 'no search box');
@@ -49,6 +51,14 @@ await test('opening a book draws a map and fills the panel', async () => {
   assert.ok(dots.length > 4, `only ${dots.length} dots drawn`);
   assert.match(text(), /Books beside Watchmen/);
   assert.match(text(), /Everything on this map/);
+
+  // Dots are sized the way they were on the last visit, until changed back.
+  const readers = $('size').querySelector('[data-size="readers"]');
+  assert.equal(readers.getAttribute('aria-checked'), 'true', 'the size choice from the last visit was lost');
+  assert.match(text(), /more Open Library readers have logged/);
+  $('size').querySelector('[data-size="match"]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await settle(300);
+  assert.equal(window.localStorage.getItem('subtext:size'), 'match');
 });
 
 await test('selecting a dot shows the book, its subjects and its neighbours', async () => {
@@ -476,6 +486,69 @@ await test('the search box offers a place as the books set there', async () => {
   await settle(4000);
   assert.equal(window.location.hash, '#setting/Q84');
   input.blur();
+});
+
+await test("this week's trending list is a starting map, and dots can be sized by readers or syllabi", async () => {
+  window.location.hash = '';
+  await settle(300);
+  window.document.querySelector('[data-example="trending"]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await settle(4000);
+  assert.equal(window.location.hash, '#trending');
+  assert.equal($('map-title').textContent, 'Trending on Open Library this week');
+  assert.match(text(), /logged most this week/);
+  assert.match(text(), /In the order they’re trending/);
+  assert.match(text(), /#1\b/);
+
+  // The size control names the map's own measure, and starts on it.
+  assert.equal($('size').hidden, false);
+  const option = (mode) => $('size').querySelector(`[data-size="${mode}"]`);
+  assert.equal(option('match').textContent, 'Rank');
+  assert.equal(option('match').getAttribute('aria-checked'), 'true');
+
+  const radius = (title) =>
+    Number(
+      [...window.document.querySelectorAll('.nodes g.node')]
+        .find((n) => (n.getAttribute('aria-label') || '').startsWith(title))
+        .querySelector('circle.core')
+        .getAttribute('r'),
+    );
+  // 1984 is first this week; Watchmen is second but on far fewer syllabi.
+  assert.ok(radius('Nineteen Eighty-Four') > radius('Watchmen'));
+  option('taught').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await settle(300);
+  assert.equal(option('taught').getAttribute('aria-checked'), 'true');
+  assert.equal($('legend-text').textContent, 'Bigger dots, on more syllabi');
+  assert.match(text(), /on more course syllabi/);
+  const untaught = radius('V for Vendetta');
+  assert.ok(radius('Nineteen Eighty-Four') > radius('Watchmen'), 'more syllabi, bigger dot');
+  assert.ok(radius('Watchmen') > untaught, 'a book on no syllabus is the smallest');
+  assert.equal(window.localStorage.getItem('subtext:size'), 'taught');
+
+  option('readers').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await settle(300);
+  assert.ok(radius('Watchmen') > radius('V for Vendetta'), 'more readers, bigger dot');
+
+  // The count shows on the book itself.
+  const watchmen = [...window.document.querySelectorAll('.nodes g.node')].find((n) => (n.getAttribute('aria-label') || '').startsWith('Watchmen'));
+  watchmen.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await settle(1500);
+  assert.match(text(), /Number 2 on Open Library’s trending list this week/);
+  assert.match(text(), /1.9K readers on Open Library/);
+  assert.match(text(), /on 120 syllabi/);
+
+  // Maps of writers have no counts, so the control steps aside — and the
+  // choice comes back on the next map of books.
+  window.location.hash = '#author/OL1A';
+  await settle(4000);
+  assert.equal($('size').hidden, true);
+  window.location.hash = '#book/OL1W';
+  await settle(4000);
+  assert.equal($('size').hidden, false);
+  assert.equal(option('match').textContent, 'Match');
+  assert.equal(option('readers').getAttribute('aria-checked'), 'true');
+  option('match').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await settle(300);
+  assert.equal($('legend-text').textContent, 'Closer colours, closer subjects');
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ', with failures above' : ''}\n`);

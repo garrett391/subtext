@@ -6,6 +6,9 @@ import { createStore, get, set, clear } from 'idb-keyval';
 // response: Open Library search results carry hundreds of subjects per book,
 // and keeping those would fill the cache with text nothing reads.
 const TTL_MS = 7 * 24 * 60 * 60 * 1000;
+// Bumped when the shape of what's stored changes, so a week-old answer missing
+// a field the app now reads is asked for again rather than trusted.
+const VERSION = 2;
 const memory = new Map();
 let store = null;
 
@@ -21,16 +24,17 @@ function getStore() {
 
 /**
  * `keepNull` is for the rare fetcher whose null is an answer rather than a
- * shrug — a record that has been deleted — and so worth remembering.
+ * shrug — a record that has been deleted — and so worth remembering. `ttl` is
+ * for answers that go stale faster than a week, like what's trending.
  */
-export async function cached(key, fetcher, { keepNull = false } = {}) {
+export async function cached(key, fetcher, { keepNull = false, ttl = TTL_MS } = {}) {
   if (memory.has(key)) return memory.get(key);
 
   const db = getStore();
   if (db) {
     try {
       const hit = await get(key, db);
-      if (hit && Date.now() - hit.t < TTL_MS) {
+      if (hit && hit.ver === VERSION && Date.now() - hit.t < ttl) {
         memory.set(key, hit.v);
         return hit.v;
       }
@@ -52,7 +56,7 @@ export async function cached(key, fetcher, { keepNull = false } = {}) {
       return value;
     }
     memory.set(key, value);
-    if (db) set(key, { t: Date.now(), v: value }, db).catch(() => {});
+    if (db) set(key, { t: Date.now(), ver: VERSION, v: value }, db).catch(() => {});
     return value;
   } catch (err) {
     memory.delete(key);

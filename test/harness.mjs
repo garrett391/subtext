@@ -255,6 +255,12 @@ const WIKIPEDIA = {
   },
 };
 
+const SYLLABI = { OL1W: 120, OL7W: 2400, OL3W: 40 };
+
+// This week's trending list: an edition sneaks in, which isn't a work, and one
+// work Open Library no longer returns by ID.
+const TRENDING = ['OL7W', 'OL1W', 'OL404W', 'OL3W', 'OL5W', 'OL8W', 'OL2W', 'OL6W'];
+
 const asDoc = (work) => ({
   key: `/works/${work.key}`,
   title: work.title,
@@ -266,6 +272,10 @@ const asDoc = (work) => ({
   subject: work.subjects,
   ratings_average: 4.1,
   ratings_count: 900,
+  // Reader counts. One work lacks them, as newly catalogued ones do, and only
+  // some appear on syllabi.
+  ...(work.key === 'OL9W' ? {} : { readinglog_count: work.editions * 25 }),
+  ...(SYLLABI[work.key] ? { osp_count: SYLLABI[work.key] } : {}),
   // Real search results carry these, in the sortable form Open Library
   // normalises call numbers into. Works without them stand for the one book in
   // ten nobody classified.
@@ -329,6 +339,14 @@ export function installFakeNetwork() {
 
     calls.openLibrary.push(url.pathname + url.search);
     const params = url.searchParams;
+
+    if (url.pathname === '/trending/weekly.json') {
+      const works = [
+        { key: '/books/OL5M', title: 'An edition' },
+        ...TRENDING.map((key) => ({ key: `/works/${key}`, title: WORKS.find((w) => w.key === key)?.title || 'Gone' })),
+      ];
+      return json({ query: '/trending/weekly', works: works.slice(0, Number(params.get('limit') || 40)), days: 7, hours: 0 });
+    }
 
     if (url.pathname === '/search.json') {
       const q = params.get('q') || '';

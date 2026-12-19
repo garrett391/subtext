@@ -258,12 +258,14 @@ export function createPanel(root, actions) {
     // When the book appeared, from two sources that land in either order.
     // Open Library's year is the earliest edition it has catalogued, which is
     // often a reprint; Wikidata's is the first publication, so it wins.
-    const known = { year: node.year ?? null, fromWikidata: false, language: '', editions: 0, rating: null, error: '' };
+    const known = { year: node.year ?? null, fromWikidata: false, language: '', editions: 0, rating: null, readers: node.readers ?? null, syllabi: node.syllabi ?? null, error: '' };
     const renderMeta = () => {
       const parts = [];
       if (known.year) parts.push(`First published ${formatYear(known.year)}${known.language ? ` in ${known.language}` : ''}`);
       if (known.editions) parts.push(`${formatCount(known.editions)} editions`);
       if (known.rating) parts.push(`rated ${known.rating} of 5`);
+      if (known.readers) parts.push(`${formatCount(known.readers)} ${known.readers === 1 ? 'reader' : 'readers'} on Open Library`);
+      if (known.syllabi) parts.push(`on ${formatCount(known.syllabi)} ${known.syllabi === 1 ? 'syllabus' : 'syllabi'}`);
       meta.textContent = parts.join(' · ') || known.error;
     };
     const prose = proseFor(descriptionSlot, token);
@@ -335,6 +337,8 @@ export function createPanel(root, actions) {
         if (book.year && !known.fromWikidata) known.year = book.year;
         known.editions = book.editions;
         known.rating = book.rating;
+        known.readers = book.readers ?? known.readers;
+        known.syllabi = book.syllabi ?? known.syllabi;
         renderMeta();
 
         const subjects = subjectList(book.subjects.length ? book.subjects : node.subjects);

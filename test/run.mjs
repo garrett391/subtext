@@ -26,6 +26,7 @@ const {
   buildCollectionMap,
   buildInfluenceMap,
   buildPathMap,
+  buildTrendingMap,
   expandNode,
   relatedBooks,
   connectionBetween,
@@ -654,6 +655,45 @@ await test('an author at one end becomes their most republished book', async () 
   assert.equal(mixed.converted.length, 1);
   assert.equal(mixed.converted[0].from, 'George Orwell');
   assert.equal(mixed.converted[0].to, 'Nineteen Eighty-Four');
+});
+
+console.log('\nReader signals');
+
+await test('books carry how many readers logged them and how many syllabi assign them', () => {
+  const watchmen = bookMap.graph.getNodeAttributes(bookId('OL1W'));
+  assert.equal(watchmen.readers, 74 * 25);
+  assert.equal(watchmen.syllabi, 120);
+});
+
+await test('a count search left out stays unknown, and an absent syllabus count reads as none', async () => {
+  const ol = await import('../src/api/openlibrary.js');
+  const [unread, untaught] = await ol.booksByKeys(['OL9W', 'OL2W']).then((books) => [
+    books.find((b) => b.key === 'OL9W'),
+    books.find((b) => b.key === 'OL2W'),
+  ]);
+  assert.equal(unread.readers, null);
+  assert.equal(untaught.syllabi, null);
+  assert.ok(untaught.readers > 0);
+});
+
+const trendingMap = await buildTrendingMap(ctx);
+
+await test('the trending map draws the week in order, skipping what is not a work', () => {
+  const ranks = trendingMap.graph
+    .filterNodes((_id, attrs) => attrs.trending)
+    .map((id) => trendingMap.graph.getNodeAttributes(id))
+    .sort((a, b) => a.trending - b.trending);
+  assert.equal(ranks[0].key, 'OL7W');
+  assert.equal(ranks[0].trending, 1, 'the edition at the top is not counted as a rank');
+  assert.ok(!trendingMap.graph.hasNode(bookId('OL404W')));
+  assert.equal(trendingMap.trending.listed, 8);
+  assert.equal(trendingMap.trending.drawn, 7);
+  for (let i = 1; i < ranks.length; i += 1) assert.ok(ranks[i - 1].score > ranks[i].score, 'higher on the list, bigger');
+  assert.equal(trendingMap.seedId, null);
+});
+
+await test('the trending books are wired together like any other map', () => {
+  assert.ok(trendingMap.graph.size > 0);
 });
 
 console.log('\nGrowing a map');

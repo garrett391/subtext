@@ -96,6 +96,8 @@ function bookNode(book, score, hop, extra = {}) {
     coverId: book.coverId ?? null,
     editions: book.editions ?? 0,
     rating: book.rating ?? null,
+    readers: book.readers ?? null,
+    syllabi: book.syllabi ?? null,
     subjects: book.subjects || [],
     shelf: parseShelf(book.lcc, book.ddc),
     pages: book.pages ?? null,
@@ -147,6 +149,8 @@ function upsertNode(g, id, attrs) {
     shelf: current.shelf ?? attrs.shelf ?? null,
     pages: current.pages ?? attrs.pages ?? null,
     genres: current.genres?.length ? current.genres : attrs.genres || [],
+    readers: current.readers ?? attrs.readers ?? null,
+    syllabi: current.syllabi ?? attrs.syllabi ?? null,
   });
   return false;
 }
@@ -977,6 +981,45 @@ export async function buildCollectionMap(kind, qid, ctx) {
     seedLabel: label,
     collection: { kind, qid, label, known: items.size, truncated: found.truncated, drawn: chosen.length },
   };
+}
+
+// ---------- Trending ----------
+
+/**
+ * What's on Open Library's trending list this week, drawn the way a
+ * collection is: no seed, every book answering to the list equally, linked by
+ * what they're about. The list mixes self-help with fantasy with school
+ * reading, which is the point of drawing it — the clusters say what kinds of
+ * thing are being read.
+ */
+export async function buildTrendingMap(ctx) {
+  ctx.progress('Asking Open Library what is trending this week');
+  const works = await ol.trendingWorks(COLLECTION_KEYS);
+  ctx.check();
+  if (!works.length) throw new EmptyMapError('Open Library’s trending list came back empty. Try again in a moment.');
+
+  ctx.progress('Reading what each of them is about');
+  const books = await ol.booksByKeys(works.map((w) => w.key));
+  ctx.check();
+  const byKey = new Map(books.map((b) => [b.key, b]));
+  const chosen = works.filter((w) => byKey.has(w.key)).slice(0, COLLECTION_BOOKS);
+  if (!chosen.length) throw new EmptyMapError('Open Library returned none of this week’s trending books by ID. Try again in a moment.');
+
+  const g = new Graph({ type: 'undirected' });
+  chosen.forEach((work, i) => {
+    // Higher on the list, bigger dot; nothing below a third.
+    const score = 0.3 + 0.7 * (1 - i / Math.max(1, chosen.length - 1));
+    upsertNode(g, bookId(work.key), bookNode(byKey.get(work.key), score, 1, { trending: work.rank }));
+  });
+  ctx.update(g, { fresh: true, centerId: null });
+
+  ctx.progress('Connecting the map');
+  weave(g, { skipSeedPairs: false, maxLinks: 7 });
+  ctx.update(g, { centerId: null });
+  addGenreOverlay(g, ctx, { skipSeedPairs: false, maxLinks: 7 }).catch(() => {});
+  addLineageOverlay(g, ctx).catch(() => {});
+
+  return { graph: g, seedId: null, seedLabel: 'this week', trending: { listed: works.length, drawn: chosen.length } };
 }
 
 // ---------- Influence maps ----------

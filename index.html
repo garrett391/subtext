@@ -43,6 +43,9 @@
             <button type="button" class="example" data-example="influence|Alan Moore">
               <span class="example-kind">Influence</span>Who shaped Alan Moore
             </button>
+            <button type="button" class="example" data-example="trending">
+              <span class="example-kind">Trending</span>What readers picked up this week
+            </button>
           </div>
           <nav id="recent" class="recent" aria-label="Maps you drew recently" hidden></nav>
         </div>
@@ -69,6 +72,11 @@
         <button id="zoom-in" class="icon-button" type="button" aria-label="Zoom in"></button>
         <button id="zoom-out" class="icon-button" type="button" aria-label="Zoom out"></button>
         <button id="zoom-fit" class="icon-button" type="button" aria-label="Fit the map to the screen"></button>
+      </div>
+      <div id="size" class="size" role="radiogroup" aria-label="Size the dots by" hidden>
+        <button type="button" role="radio" data-size="match" aria-checked="true" title="The map’s own measure">Match</button>
+        <button type="button" role="radio" data-size="readers" aria-checked="false" title="How many Open Library readers logged the book">Readers</button>
+        <button type="button" role="radio" data-size="taught" aria-checked="false" title="How many course syllabi assign the book, from Open Syllabus">Taught</button>
       </div>
       <p class="legend"><span class="spectrum-dot" aria-hidden="true"></span><span id="legend-text">Closer colours, closer subjects</span></p>
     </div>

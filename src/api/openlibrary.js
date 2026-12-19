@@ -43,6 +43,10 @@ const SEARCH_FIELDS = [
   'lcc',
   'ddc',
   'number_of_pages_median',
+  // How many readers have the book on an Open Library shelf, and how many
+  // syllabi assign it, by Open Syllabus's count as Open Library carries it.
+  'readinglog_count',
+  'osp_count',
 ].join(',');
 
 export class OpenLibraryError extends Error {
@@ -115,6 +119,9 @@ async function getJson(path, params = {}) {
 
 const asArray = (x) => (x == null ? [] : Array.isArray(x) ? x : [x]);
 
+/** A count Open Library may or may not have sent: absent stays null, so "unknown" isn't read as "none". */
+const countOf = (x) => (x == null ? null : Number(x) || 0);
+
 const num = (x) => {
   const n = typeof x === 'number' ? x : parseFloat(x);
   return Number.isFinite(n) ? n : 0;
@@ -159,6 +166,8 @@ function bookFromSearchDoc(doc) {
     editions: num(doc.edition_count),
     rating: doc.ratings_average ? Math.round(num(doc.ratings_average) * 10) / 10 : null,
     ratingCount: num(doc.ratings_count),
+    readers: countOf(doc.readinglog_count),
+    syllabi: countOf(doc.osp_count),
     // People, places and periods are subjects too, and a book opened by ID gets
     // them from the works endpoint. Taking them here as well keeps a candidate's
     // subject list the same shape as the seed it's being compared against.
@@ -181,6 +190,9 @@ function bookFromSubjectWork(work) {
     editions: num(work.edition_count),
     rating: null,
     ratingCount: 0,
+    // This endpoint doesn't carry the counts. Unknown, which is not zero.
+    readers: null,
+    syllabi: null,
     subjects: subjectsOf(work.subject),
     // This endpoint carries no classification numbers. Books that arrive
     // through it simply go unshelved, which scoring treats as "unknown" rather
@@ -318,6 +330,8 @@ export function bookByKey(key) {
       editions: fromSearch?.editions ?? 0,
       rating: fromSearch?.rating ?? null,
       ratingCount: fromSearch?.ratingCount ?? 0,
+      readers: fromSearch?.readers ?? null,
+      syllabi: fromSearch?.syllabi ?? null,
       subjects: subjects.length ? subjects : fromSearch?.subjects || [],
       // The works endpoint has no call numbers; the search alongside it does.
       lcc: fromSearch?.lcc || [],
@@ -357,6 +371,27 @@ export async function booksByKeys(keys) {
     books.push(...found);
   }
   return books;
+}
+
+/**
+ * Open Library's trending list for the past week, in order.
+ * The list carries no subjects, so the caller reads those back by ID. It moves
+ * daily, so it's kept for six hours rather than the week everything else is.
+ */
+export function trendingWorks(limit = 40) {
+  return cached(
+    `ol:trending:weekly:${limit}`,
+    async () => {
+      const data = await getJson('/trending/weekly.json', { limit });
+      return asArray(data.works)
+        .map((work) => ({ key: stripKey(work.key), title: String(work.title || '').trim() }))
+        // Editions turn up on the list now and then; only works can be drawn,
+        // and the ranks count only what's left.
+        .filter((work) => /^OL\d+W$/.test(work.key))
+        .map((work, index) => ({ ...work, rank: index + 1 }));
+    },
+    { ttl: 6 * 60 * 60 * 1000 },
+  );
 }
 
 /**

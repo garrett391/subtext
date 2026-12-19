@@ -58,6 +58,7 @@ export function createGraphView(container, handlers = {}) {
   let tickCount = 0;
   let transform = d3.zoomIdentity;
   let inset = { top: 0, right: 0, bottom: 0, left: 0 };
+  let sizeMode = 'match';
 
   let edgeSel = edgeLayer.selectAll('line');
   let arrowSel = arrowLayer.selectAll('path');
@@ -170,7 +171,6 @@ export function createGraphView(container, handlers = {}) {
       const node = previous.get(id) || { id };
       const hadAnchor = node.anchor;
       Object.assign(node, attrs);
-      node.r = attrs.seed ? 15 : 5 + (attrs.score ?? 0.3) * 9;
       if (node.x == null || (attrs.anchor && !hadAnchor)) placeNear(node, graph, previous);
       if (!attrs.anchor && node.pinned) {
         node.anchor = undefined;
@@ -181,6 +181,7 @@ export function createGraphView(container, handlers = {}) {
       byId.set(id, node);
       return node;
     });
+    sizeNodes();
 
     links = graph.mapEdges((id, attrs, source, target) => ({
       id,
@@ -326,6 +327,50 @@ export function createGraphView(container, handlers = {}) {
     updateLabels();
   }
 
+  // ---------- Dot size ----------
+
+  // What a dot's size can stand for, beyond how well it answers the map: how
+  // many readers have it on an Open Library shelf, or how many syllabi assign
+  // it. The counts are skewed — a classic on four thousand syllabi, most books
+  // on none — so they're read on a log scale against the largest on the map.
+  const SIZE_FIELDS = { readers: 'readers', taught: 'syllabi' };
+
+  function sizeNodes() {
+    const field = SIZE_FIELDS[sizeMode];
+    if (!field) {
+      for (const node of nodes) {
+        node.r = node.seed ? 15 : 5 + (node.score ?? 0.3) * 9;
+        node.prominence = node.score ?? 0;
+      }
+      return;
+    }
+    const top = Math.log1p(Math.max(1, ...nodes.map((n) => n[field] || 0)));
+    for (const node of nodes) {
+      const count = node[field];
+      // Unknown is drawn small, not missing: the dot still belongs on the map.
+      const share = count == null ? 0 : Math.log1p(count) / top;
+      // The seed's ring has to stay readable whatever its count.
+      node.r = node.seed ? Math.max(4 + 13 * share, 8) : 4 + 13 * share;
+      // Labels go to the biggest dots, whatever size has come to mean.
+      node.prominence = share;
+    }
+  }
+
+  function setSizeMode(mode) {
+    sizeMode = SIZE_FIELDS[mode] ? mode : 'match';
+    if (!nodes.length) return;
+    sizeNodes();
+    nodeSel.select('circle.core').attr('r', (d) => d.r);
+    nodeSel.select('circle.ring').attr('r', (d) => d.r + 5);
+    haloSel.attr('r', (d) => d.r * 2);
+    // Both forces read the radius when they're initialised, so they're given it again.
+    sim.force('collide').radius((d) => d.r + 6);
+    sim.force('charge').strength((d) => -80 - d.r * 9);
+    if (!reduceMotion) sim.alpha(Math.max(sim.alpha(), 0.25)).restart();
+    else render();
+    updateLabels();
+  }
+
   // ---------- Drawing ----------
 
   /**
@@ -433,13 +478,13 @@ export function createGraphView(container, handlers = {}) {
     const priority = (d) => {
       if (d.id === hoverId || d.id === selectedId) return 3;
       if (d.seed) return 2;
-      return d.score ?? 0;
+      return d.prominence ?? d.score ?? 0;
     };
     const wanted = nodes
       .filter((d) => {
         if (d.seed || d.id === selectedId || d.id === hoverId) return true;
         if (active) return active.has(d.id);
-        return (d.score ?? 0) >= threshold;
+        return (d.prominence ?? d.score ?? 0) >= threshold;
       })
       .sort((a, b) => priority(b) - priority(a));
 
@@ -755,6 +800,7 @@ export function createGraphView(container, handlers = {}) {
       }
       applyEmphasis();
     },
+    setSizeMode,
     setInset(next) {
       inset = { ...inset, ...next };
     },

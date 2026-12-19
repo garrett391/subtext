@@ -8,6 +8,7 @@ import {
   buildCollectionMap,
   buildInfluenceMap,
   buildPathMap,
+  buildTrendingMap,
   expandNode,
   attachNode,
   relatedBooks,
@@ -33,6 +34,9 @@ import { rememberMap, renderRecent } from './ui/recent.js';
 
 const $ = (id) => document.getElementById(id);
 
+// How dots can be sized; read before the app state below is built.
+const SIZE_MODES = ['match', 'readers', 'taught'];
+
 const app = {
   route: null,
   graph: null,
@@ -50,6 +54,7 @@ const app = {
   collection: null,
   token: 0,
   trail: [],
+  sizeMode: readSizeMode(),
 };
 
 // ---------- Components ----------
@@ -143,6 +148,7 @@ function routeToHash(route) {
   if (isCollection(route.type)) {
     return route.qid ? `#${route.type}/${route.qid}` : `#${route.type}/q/${enc(route.query)}`;
   }
+  if (route.type === 'trending') return '#trending';
   return `#subject/${route.subjects.map(enc).join('/')}`;
 }
 
@@ -187,6 +193,7 @@ function hashToRoute(hash) {
     if (ITEM_ID.test(parts[1] || '')) return { type, qid: parts[1] };
     return null;
   }
+  if (parts[0] === 'trending') return { type: 'trending' };
   if (parts[0] === 'subject') {
     const subjects = parts.slice(1).filter(Boolean);
     if (subjects.length) return { type: 'subject', subjects };
@@ -290,6 +297,7 @@ function titlesFor(route, result = {}) {
   if (route.type === 'influence') return { title: `Influence around ${result.seedLabel || route.query || 'this writer'}` };
   if (route.type === 'path') return { title: `From ${result.fromLabel || 'one book'} to ${result.toLabel || 'another'}` };
   if (isCollection(route.type)) return { title: collectionTitle(route.type, result.seedLabel || route.query || '') };
+  if (route.type === 'trending') return { title: 'Trending on Open Library this week' };
   return { title: `Books filed under ${formatList(route.subjects.map(titleCaseSubject))}` };
 }
 
@@ -344,6 +352,8 @@ async function load(incoming) {
     converted: [],
     counts: [],
     collection: null,
+    trending: null,
+    settled: false,
     nodeKind: incoming.type === 'author' || incoming.type === 'influence' ? 'author' : 'book',
   });
   app.analysis = { communities: {}, sceneCount: 0, bridges: [] };
@@ -352,8 +362,7 @@ async function load(incoming) {
   $('controls').hidden = false;
   $('crumb').hidden = false;
   $('back').hidden = app.trail.length < 2;
-  $('legend-text').textContent =
-    incoming.type === 'influence' ? 'Arrows run from influence to influenced' : 'Closer colours, closer subjects';
+  updateSizeControl();
   view.setPickMode(false);
   view.clear();
   search.setSubjects(incoming.type === 'subject' ? incoming.subjects : []);
@@ -405,6 +414,7 @@ async function load(incoming) {
     else if (route.type === 'path') {
       result = await buildPathMap(route.from, route.to, ctx, { budget: route.budget || PATH_BUDGET.default });
     } else if (isCollection(route.type)) result = await buildCollectionMap(route.type, route.qid, ctx);
+    else if (route.type === 'trending') result = await buildTrendingMap(ctx);
     else result = await buildSubjectMap(route.subjects, ctx);
     ctx.check();
 
@@ -416,6 +426,7 @@ async function load(incoming) {
       counts: result.counts || [],
       converted: result.converted || [],
       collection: result.collection || null,
+      trending: result.trending || null,
     });
     const titles = titlesFor(app.route, result);
     setTitles(titles);
@@ -434,6 +445,7 @@ async function load(incoming) {
     refreshAnalysis();
     status.hide();
     settled = true;
+    app.settled = true;
     if (!app.selectedId) showOverview();
   } catch (err) {
     if (err instanceof StaleError) return;
@@ -623,6 +635,7 @@ function catalogueRelation(id, node) {
   }
   if (app.route.type === 'subject') return subjectMatch(node);
   if (isCollection(app.route.type)) return collectionMatch(node);
+  if (app.route.type === 'trending') return node.trending ? `Number ${node.trending} on Open Library’s trending list this week.` : null;
   const w = seedWeight(id);
   if (w != null) return `${percent(w)} subject overlap with ${app.seedLabel}.${sharedLine(id)}`;
   const hops = app.seedId ? hopsBetween(app.graph, app.seedId, id) : null;
@@ -637,11 +650,85 @@ function describe(d) {
   else if (app.route?.type === 'subject') note = subjectMatch(d);
   else if (isCollection(app.route?.type)) {
     note = d.awarded ? `${app.seedLabel}, ${formatYear(d.awarded)}` : d.year ? `First published ${d.year}` : null;
+  } else if (app.route?.type === 'trending') {
+    note = d.trending ? `Number ${d.trending} trending this week` : null;
   } else {
     const w = seedWeight(d.id);
     if (w != null) note = `${percent(w)} subject overlap with ${app.seedLabel}`;
   }
+  // When the dots are sized by a count, the count is what the size means.
+  const counted = countLine(d);
+  if (counted) note = note ? `${note} · ${counted}` : counted;
   return { title: d.label, subtitle: d.kind === 'book' ? d.byline : null, note };
+}
+
+/** The count a dot is sized by, in words, or null when it's sized by the map itself. */
+function countLine(d) {
+  if (d.kind !== 'book') return null;
+  if (app.sizeMode === 'readers') {
+    if (d.readers == null) return 'No reader count';
+    return `${d.readers.toLocaleString('en')} ${d.readers === 1 ? 'reader' : 'readers'} on Open Library`;
+  }
+  if (app.sizeMode === 'taught') {
+    if (d.syllabi == null) return 'No syllabus count';
+    return d.syllabi ? `On ${d.syllabi.toLocaleString('en')} ${d.syllabi === 1 ? 'syllabus' : 'syllabi'}` : 'On no syllabi Open Syllabus counted';
+  }
+  return null;
+}
+
+// ---------- Dot size ----------
+// The map's own measure sizes the dots by default: closeness on a book map,
+// fame on a collection, rank on the trending list. Two counts from Open Library
+// can stand in for it on any map of books — readers, and syllabi — and the
+// choice is kept between visits.
+
+function readSizeMode() {
+  try {
+    const stored = window.localStorage.getItem('subtext:size');
+    return SIZE_MODES.includes(stored) ? stored : 'match';
+  } catch {
+    return 'match';
+  }
+}
+
+function setSizeMode(mode) {
+  app.sizeMode = SIZE_MODES.includes(mode) ? mode : 'match';
+  try {
+    window.localStorage.setItem('subtext:size', app.sizeMode);
+  } catch {
+    /* the choice just won't outlive the visit */
+  }
+  updateSizeControl();
+  // The overview's note says what size means, so it has to follow the choice.
+  if (app.settled && !app.selectedId && !app.pathFrom && !app.pathShown) showOverview();
+}
+
+/** What the first option is called on this map, since it's the map's own measure. */
+function matchLabel() {
+  const type = app.route?.type;
+  if (isCollection(type)) return 'Fame';
+  if (type === 'trending') return 'Rank';
+  return 'Match';
+}
+
+function updateSizeControl() {
+  // Writers carry no counts, so the choice is only offered on maps of books.
+  const offered = Boolean(app.route) && app.nodeKind === 'book' && app.route.type !== 'path';
+  $('size').hidden = !offered;
+  const mode = offered ? app.sizeMode : 'match';
+  for (const button of $('size').querySelectorAll('[data-size]')) {
+    if (button.dataset.size === 'match') button.textContent = matchLabel();
+    button.setAttribute('aria-checked', String(button.dataset.size === mode));
+  }
+  view.setSizeMode(mode);
+  $('legend-text').textContent =
+    app.route?.type === 'influence'
+      ? 'Arrows run from influence to influenced'
+      : mode === 'readers'
+        ? 'Bigger dots, more readers on Open Library'
+        : mode === 'taught'
+          ? 'Bigger dots, on more syllabi'
+          : 'Closer colours, closer subjects';
 }
 
 // ---------- Panel states ----------
@@ -652,7 +739,7 @@ function overviewNote() {
     const sizes = counted.length
       ? `${formatList(counted.map((c) => `${c.workCount.toLocaleString('en')} under ${titleCaseSubject(c.subject).toLowerCase()}`))}. `
       : '';
-    return `${sizes}Bigger dots answer to more of your subjects. Lines join books catalogued alike.${lineageNote()}`;
+    return `${sizes}${sizeNote('Bigger dots answer to more of your subjects.')} Lines join books catalogued alike.${lineageNote()}`;
   }
   if (isCollection(app.route.type)) {
     const { kind = 'genre', label = '', known = 0, truncated = false, drawn = 0 } = app.collection || {};
@@ -662,7 +749,12 @@ function overviewNote() {
     else if (kind === 'theme') carry = 'have this as a main subject';
     else if (kind === 'setting') carry = 'are set here';
     const which = drawn < known ? `The ${drawn} best known are drawn.` : 'All of them are drawn.';
-    return `${count} on Wikidata ${carry} and have an Open Library record. ${which} Bigger dots are books Wikipedia covers in more languages. Lines join books catalogued alike.${lineageNote()}`;
+    return `${count} on Wikidata ${carry} and have an Open Library record. ${which} ${sizeNote('Bigger dots are books Wikipedia covers in more languages.')} Lines join books catalogued alike.${lineageNote()}`;
+  }
+  if (app.route.type === 'trending') {
+    const { listed = 0, drawn = 0 } = app.trending || {};
+    const which = drawn < listed ? ` The ${drawn} with a record to draw are here.` : '';
+    return `The books Open Library readers logged most this week.${which} ${sizeNote('Bigger dots are higher on the list.')} Lines join books catalogued alike.${lineageNote()}`;
   }
   if (app.route.type === 'influence') {
     return 'Arrows run from the writer who influenced to the writer who was influenced. Earlier generations sit to the left. These are editorial claims on Wikidata, not measurements — read them as arguments.';
@@ -672,7 +764,15 @@ function overviewNote() {
       ? 'The books around each step, so you can see what the route travels through.'
       : 'No route connected these two. The map shows both ends and their nearest neighbours.';
   }
-  return `Lines join things catalogued under the same specific subjects. The more unusual the subject, the stronger the line.${lineageNote()}`;
+  const lines = 'Lines join things catalogued under the same specific subjects. The more unusual the subject, the stronger the line.';
+  return `${app.sizeMode === 'match' ? '' : `${sizeNote('')} `}${lines}${lineageNote()}`;
+}
+
+/** What dot size means, when a count has taken over from the map's own measure. */
+function sizeNote(own) {
+  if (app.sizeMode === 'readers') return 'Bigger dots are books more Open Library readers have logged.';
+  if (app.sizeMode === 'taught') return 'Bigger dots are books on more course syllabi, as Open Syllabus counted them.';
+  return own;
 }
 
 /** Arrows on a map of books need a word of explanation, and only where there are some. */
@@ -713,6 +813,8 @@ function rankedList() {
     let sub = subOf(id);
     if (app.route.type === 'subject') {
       sub = app.route.subjects.length > 1 && attrs.matches ? `${attrs.matches} of ${app.route.subjects.length}` : sub;
+    } else if (app.route.type === 'trending') {
+      if (attrs.trending) sub = `#${attrs.trending}${sub ? ` · ${sub}` : ''}`;
     } else if (app.route.type !== 'influence') {
       const w = seedWeight(id);
       if (w != null) sub = percent(w);
@@ -740,6 +842,7 @@ function rankedList() {
     setting: fame,
     award: dated ? 'In the order they won.' : fame,
     influence: 'The writers the most lines run through, first.',
+    trending: 'In the order they’re trending.',
   };
   return {
     everyone: rows,
@@ -1101,6 +1204,9 @@ function initChrome() {
   $('zoom-in').addEventListener('click', () => view.zoomBy(1.35));
   $('zoom-out').addEventListener('click', () => view.zoomBy(1 / 1.35));
   $('zoom-fit').addEventListener('click', () => view.fit(true));
+  for (const button of $('size').querySelectorAll('[data-size]')) {
+    button.addEventListener('click', () => setSizeMode(button.dataset.size));
+  }
 
   document.querySelectorAll('[data-example]').forEach((button) => {
     button.addEventListener('click', () => {
@@ -1110,6 +1216,7 @@ function initChrome() {
       if (type === 'influence') navigate({ type: 'influence', query: a });
       if (type === 'subject') navigate({ type: 'subject', subjects: a.split(',') });
       if (isCollection(type)) navigate({ type, query: a });
+      if (type === 'trending') navigate({ type: 'trending' });
     });
   });
 

@@ -2,7 +2,7 @@
 
 Explore books as a map. Search for a book, a writer, or a subject, and Subtext draws a network where things catalogued alike sit close together and share colours.
 
-Book maps, author maps, subject maps, genre maps, award maps, theme maps, setting maps, and influence maps — who read whom — plus paths that connect any two books.
+Book maps, author maps, subject maps, genre maps, award maps, theme maps, setting maps, and influence maps — who read whom — plus paths that connect any two books, and a map of what Open Library's readers picked up this week.
 
 ## Setup
 
@@ -42,6 +42,12 @@ Open <http://127.0.0.1:5173>.
 
 This is the one thing here a catalogue can't give you. It comes from Wikidata's "influenced by" property, which is an editorial claim rather than a measurement: someone read the biographies and recorded that one writer shaped another. Coverage runs deep for well-documented writers and stops dead for many others. Read the arrows as arguments, which for a writing class is the interesting part.
 
+### Trending, readers and syllabi
+
+**Trending** on the first screen (`#trending`) maps the books Open Library's readers logged most in the past week, in order, linked the way every other map is. Bigger dots are higher on the list. The list mixes novels with self-help and textbooks, which is the point: it is what people are reading, not what a catalogue thinks belongs together. Editions sometimes appear on it and are skipped, since only works can be drawn, and the ranks count only what is left.
+
+On any map of books, the control beside the zoom buttons changes what dot size means. **Match** (or **Fame** on a collection, **Rank** on Trending) is the map's own measure. **Readers** sizes each book by how many Open Library members have put it on a reading shelf; **Taught** by how many course syllabi assign it, a count Open Library takes from [Open Syllabus](https://www.opensyllabus.org). Both arrive with the search results the map is built from, so they cost no extra requests, and both are read on a log scale, since *Pride and Prejudice* sits on thousands of syllabi and most books on none. A book whose count search didn't return gets the smallest dot rather than a guess. The choice is kept between visits; maps of writers have no counts, and the control steps aside on them.
+
 ### Paths
 
 **Find a path from here** draws a route between two books, following the strongest connections all the way: a lineage from one book to another without an abrupt jump.
@@ -52,7 +58,7 @@ Paths have their own URLs, so `#path/book/OL2163089W/to/book/OL3521805W` can be 
 
 ## How it works
 
-**Data.** [Open Library](https://openlibrary.org) supplies titles, writers, covers, and the subject headings every map is built from. [Wikidata](https://www.wikidata.org) supplies the influence arrows, the links between one book and another, four controlled vocabularies — genres, main subjects, settings, awards — and the year and language a book first appeared in. [Wikipedia](https://en.wikipedia.org) supplies a paragraph of prose where the catalogue has none. None needs a key.
+**Data.** [Open Library](https://openlibrary.org) supplies titles, writers, covers, the subject headings every map is built from, reader and syllabus counts, and the weekly trending list. [Wikidata](https://www.wikidata.org) supplies the influence arrows, the links between one book and another, four controlled vocabularies — genres, main subjects, settings, awards — and the year and language a book first appeared in. [Wikipedia](https://en.wikipedia.org) supplies a paragraph of prose where the catalogue has none. None needs a key.
 
 **Similarity.** Open Library has no "books like this book" endpoint, so similarity is computed rather than looked up. It rests mostly on subjects, with where a book is shelved and how long it is as second opinions. Every work carries a list of subjects, and three things happen to that list before it's usable:
 

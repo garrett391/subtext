@@ -938,6 +938,42 @@ svg.map.picking .node {
   -webkit-backdrop-filter: blur(12px);
 }
 
+.size {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-float);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.size[hidden] {
+  display: none;
+}
+
+.size button {
+  min-height: 34px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--mist);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.size button:hover {
+  color: var(--paper);
+  background: var(--surface-hover);
+}
+
+.size button[aria-checked='true'] {
+  color: var(--paper);
+  background: var(--line-strong);
+}
+
 .legend {
   display: flex;
   align-items: center;
@@ -1070,6 +1106,18 @@ body:has(#controls[hidden]) .status {
 .example:hover {
   border-color: var(--line-strong);
   background: var(--surface-hover);
+}
+
+/* Six examples and the recent row only just fit a laptop screen; on a short
+   one the buttons give up some padding rather than push the row off it. */
+@media (max-height: 860px) and (min-width: 760px) {
+  .examples {
+    gap: 6px;
+  }
+
+  .example {
+    padding: 9px 16px;
+  }
 }
 
 .example-kind {

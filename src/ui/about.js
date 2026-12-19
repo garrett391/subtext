@@ -44,7 +44,7 @@ export function createAbout() {
         h('h3', { text: 'Open Library' }),
         h('p', {
           class: 'hint',
-          text: 'The Internet Archive’s catalogue: titles, authors, covers, and the subject headings every map is built from. Similarity here means two books are catalogued under the same specific subjects — which is a real signal, and a different one from what readers think goes together.',
+          text: 'The Internet Archive’s catalogue: titles, authors, covers, and the subject headings every map is built from, plus how many of its readers have shelved each book, how many course syllabi assign it (counted by Open Syllabus), and what was most read this week. Similarity here means two books are catalogued under the same specific subjects — which is a real signal, and a different one from what readers think goes together.',
         }),
         link('https://openlibrary.org', 'openlibrary.org'),
       ),
