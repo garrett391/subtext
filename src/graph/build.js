@@ -269,36 +269,67 @@ async function addLineageOverlay(g, ctx, { seedId = null } = {}) {
   if (!result) return null;
   ctx.check();
 
-  const seedKey = seedId && g.hasNode(seedId) ? g.getNodeAttribute(seedId, 'key') : null;
+  // An end may be known to Wikidata under several Open Library IDs; whichever
+  // of them is drawn here is the one that counts.
+  // …or the record those IDs were merged into, once that has been looked up.
+  const survivors = new Map();
+  const nodeOf = (end) => {
+    const key = [...end.keys, survivors.get(end)].find((k) => k && g.hasNode(bookId(k)));
+    return key ? bookId(key) : null;
+  };
+
   const guests = [];
-  for (const edge of result.edges) {
-    const strangers = [edge.from, edge.to].filter((end) => !g.hasNode(bookId(end.key)));
-    const touchesSeed = edge.from.key === seedKey || edge.to.key === seedKey;
-    if (strangers.length === 1 && touchesSeed && !guests.includes(strangers[0].key)) guests.push(strangers[0].key);
+  if (seedId && g.hasNode(seedId)) {
+    for (const edge of result.edges) {
+      const [from, to] = [nodeOf(edge.from), nodeOf(edge.to)];
+      if (from === seedId && !to) guests.push(edge.to);
+      else if (to === seedId && !from) guests.push(edge.from);
+    }
   }
 
   let grown = false;
   if (guests.length) {
+    const invited = guests.slice(0, LINEAGE_GUESTS);
     let books = [];
     try {
-      books = await ol.booksByKeys(guests.slice(0, LINEAGE_GUESTS));
+      books = await ol.booksByKeys(invited.flatMap((end) => end.keys));
     } catch (err) {
       rethrowStale(err);
     }
     ctx.check();
-    for (const book of books) {
-      const id = bookId(book.key);
-      if (g.hasNode(id)) continue;
-      upsertNode(g, id, bookNode(book, 0.6, 1, { lineage: true }));
+    // The search index only knows records that still exist. Wikidata often
+    // holds an ID Open Library has since merged into another, so anything that
+    // didn't come back is followed to where it leads now and asked for again.
+    const found = (end) => end.keys.map((key) => books.find((b) => b.key === key)).find(Boolean);
+    const missing = invited.filter((end) => !found(end));
+    if (missing.length) {
+      try {
+        const moved = await Promise.all(missing.map((end) => ol.currentWorkKey(end.keys[0])));
+        missing.forEach((end, i) => {
+          if (moved[i] && !end.keys.includes(moved[i])) survivors.set(end, moved[i]);
+        });
+        if (survivors.size) books = books.concat(await ol.booksByKeys([...survivors.values()]));
+      } catch (err) {
+        rethrowStale(err);
+      }
+      ctx.check();
+    }
+
+    for (const end of invited) {
+      const book = found(end) || books.find((b) => b.key === survivors.get(end));
+      if (!book || nodeOf(end)) continue;
+      // The IDs Wikidata knows it by go with it, so its own panel can ask
+      // Wikidata about it even when the record has moved.
+      upsertNode(g, bookId(book.key), bookNode(book, 0.6, 1, { lineage: true, alsoKnownAs: end.keys }));
       grown = true;
     }
   }
 
   let drawn = 0;
   for (const edge of result.edges) {
-    const from = bookId(edge.from.key);
-    const to = bookId(edge.to.key);
-    if (!g.hasNode(from) || !g.hasNode(to)) continue;
+    const from = nodeOf(edge.from);
+    const to = nodeOf(edge.to);
+    if (!from || !to || from === to) continue;
     // The arrow replaces whatever subject overlap had drawn between the two,
     // so what the overlap said is kept beside it for the panel to quote.
     const prior = g.edge(from, to);

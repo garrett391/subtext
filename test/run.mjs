@@ -335,10 +335,22 @@ await test('brings a book onto its source’s map on lineage alone', async () =>
   const sequel = bookId('OL11W');
   assert.ok(bookMap.graph.hasNode(sequel), 'the sequel was not brought onto the map');
   assert.equal(bookMap.graph.getNodeAttribute(sequel, 'lineage'), true);
+  assert.ok(!bookMap.graph.hasNode(bookId('OL110W')), 'a merged-away ID was drawn as a second book');
   const attrs = bookMap.graph.getEdgeAttributes(bookMap.graph.edge(bookMap.seedId, sequel));
   assert.equal(attrs.relation, 'follows');
   assert.equal(attrs.from, bookMap.seedId);
   assert.equal(attrs.overlap, null);
+});
+
+await test('follows a merged record to the book it became', async () => {
+  // Wikidata's ID for it is one Open Library has retired; the map has the survivor.
+  const freighter = bookId('OL12W');
+  for (let i = 0; i < 40 && !bookMap.graph.hasNode(freighter); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(bookMap.graph.hasNode(freighter), 'the merged record was not followed');
+  assert.ok(!bookMap.graph.hasNode(bookId('OL120W')));
+  const attrs = bookMap.graph.getEdgeAttributes(bookMap.graph.edge(bookMap.seedId, freighter));
+  assert.equal(attrs.relation, 'basedOn');
+  assert.equal(attrs.to, freighter);
 });
 
 await test('lineage only brings books to the map they belong to', async () => {
@@ -352,8 +364,14 @@ await test('reads a claim from either end and keeps one link per pair', async ()
   const both = await wd.lineageOf(['OL1W', 'OL11W', 'OL2W']);
   assert.deepEqual(
     both.edges.map((e) => [e.from.key, e.to.key, e.relation]).sort(),
-    [['OL1W', 'OL11W', 'follows'], ['OL7W', 'OL2W', 'inspiredBy']],
+    [['OL1W', 'OL11W', 'follows'], ['OL1W', 'OL120W', 'basedOn'], ['OL7W', 'OL2W', 'inspiredBy']],
   );
+  // One book under two IDs is one end, known by the ID it was asked about.
+  const sequel = both.edges.find((e) => e.relation === 'follows').to;
+  assert.equal(sequel.key, 'OL11W');
+  assert.deepEqual(sequel.keys, ['OL11W', 'OL110W']);
+  const unasked = (await wd.lineageOf(['OL1W'])).edges.find((e) => e.relation === 'follows').to;
+  assert.deepEqual(unasked.keys, ['OL11W', 'OL110W'], 'the older record should come first');
   const orwell = both.edges.find((e) => e.from.key === 'OL7W');
   assert.equal(orwell.from.label, 'Nineteen Eighty-Four');
   assert.deepEqual((await wd.lineageOf([])).edges, []);

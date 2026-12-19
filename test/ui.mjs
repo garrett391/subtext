@@ -399,6 +399,15 @@ await test('Wikidata’s book-to-book claims reach the map and the panel', async
   assert.doesNotMatch(text(), /% subject overlap/);
   assert.match(text(), /Comes from/);
 
+  // A book Wikidata knows only by a retired ID still gets its lineage listed.
+  click(dot('Tales of the Black Freighter'));
+  await settle(1500);
+  assert.match(text(), /Wikidata records that Tales of the Black Freighter is based on Watchmen\./);
+  assert.ok(
+    [...$('panel').querySelectorAll('.lineage .list-button')].some((b) => /Watchmen.*Its source/.test(b.textContent)),
+    'its source is not listed',
+  );
+
   // A book that was already on the map keeps what the catalogue said about it.
   click(dot('V for Vendetta'));
   await settle(1500);

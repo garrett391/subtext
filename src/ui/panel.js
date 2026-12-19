@@ -566,9 +566,20 @@ export function createPanel(root, actions) {
                       type: 'button',
                       class: 'list-button',
                       onClick: () => {
-                        const drawn = actions.locate({ kind: 'book', key: book.key });
-                        if (drawn) actions.selectNode(drawn, { focus: true });
-                        else actions.openBook(book.key, book.label);
+                        const drawn = book.keys.map((key) => actions.locate({ kind: 'book', key })).find(Boolean);
+                        if (drawn) {
+                          actions.selectNode(drawn, { focus: true });
+                          return;
+                        }
+                        // Wikidata's ID may be for a record Open Library has
+                        // since merged into another; open the one it became.
+                        ol.currentWorkKey(book.key)
+                          .then((key) => {
+                            const there = key && actions.locate({ kind: 'book', key });
+                            if (there) actions.selectNode(there, { focus: true });
+                            else actions.openBook(key || book.key, book.label);
+                          })
+                          .catch(() => actions.openBook(book.key, book.label));
                       },
                     },
                     h('span', { class: 'list-main', text: book.label }),
@@ -580,14 +591,16 @@ export function createPanel(root, actions) {
           )
         : null;
 
-    wd.lineageOf([node.key])
+    const mine = [node.key, ...(node.alsoKnownAs || [])];
+    const isMe = (end) => end.keys.some((key) => mine.includes(key));
+    wd.lineageOf(mine)
       .then((result) => {
         if (token !== detailToken) return;
         const before = [];
         const after = [];
         for (const edge of result?.edges || []) {
-          if (edge.to.key === node.key && edge.from.label) before.push({ book: edge.from, sub: BEFORE[edge.relation] });
-          else if (edge.from.key === node.key && edge.to.label) after.push({ book: edge.to, sub: AFTER[edge.relation] });
+          if (isMe(edge.to) && edge.from.label) before.push({ book: edge.from, sub: BEFORE[edge.relation] });
+          else if (isMe(edge.from) && edge.to.label) after.push({ book: edge.to, sub: AFTER[edge.relation] });
         }
         if (!before.length && !after.length) {
           slot.remove();

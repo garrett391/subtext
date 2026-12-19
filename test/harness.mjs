@@ -126,6 +126,17 @@ const WORKS = [
     subjects: ['Clocks and watches', 'Time travel'],
     pages: 448,
   },
+  // Another one no subject search reaches. Wikidata knows it only by an ID Open
+  // Library has since merged into this record.
+  {
+    key: 'OL12W',
+    title: 'Tales of the Black Freighter',
+    author: ['OL10A', 'Dave Gibbons'],
+    year: 2009,
+    editions: 2,
+    subjects: ['Pirates', 'Sea stories'],
+    pages: 64,
+  },
 ];
 
 // Wikidata's book-to-book claims, earlier work first: Orwell's novel as an
@@ -133,7 +144,10 @@ const WORKS = [
 const LINEAGE = [
   ['OL7W', 'OL2W', 'inspiredBy'],
   ['OL1W', 'OL11W', 'follows'],
+  ['OL1W', 'OL120W', 'basedOn'],
 ];
+// Wikidata still lists an ID Open Library merged away, as it does for real.
+const STALE_IDS = { OL11W: ['OL110W'] };
 
 const AUTHORS = {
   OL1A: { name: 'Alan Moore', birth_date: '18 November 1953', remote_ids: { wikidata: 'Q205721' } },
@@ -145,6 +159,7 @@ const AUTHORS = {
   OL7A: { name: 'Aldous Huxley', birth_date: '1894', death_date: '1963', remote_ids: {} },
   OL8A: { name: 'Chris Ware', birth_date: '1967', remote_ids: {} },
   OL9A: { name: 'Geoff Johns', birth_date: '1973', remote_ids: {} },
+  OL10A: { name: 'Dave Gibbons', birth_date: '1949', remote_ids: {} },
 };
 
 // Wikidata influence claims, recorded the way P737 is: on the influenced party.
@@ -190,7 +205,7 @@ const GENRES = {
 const GENRE_LABELS = { Q1: 'superhero fiction', Q2: 'alternate history', Q3: 'dystopian fiction', Q6: 'memoir', Q7: 'historical fiction' };
 const ITEM_OF = { OL1W: 'Q101', OL5W: 'Q105', OL7W: 'Q107', OL8W: 'Q108', OL3W: 'Q103', OL6W: 'Q106', OL10W: 'Q110', OL1A: 'Q205721', OL4A: 'Q368519' };
 const ITEM_KEYS = { Q108: ['OL80W', 'OL81W'] };
-const REDIRECTS = { OL81W: 'OL8W' };
+const REDIRECTS = { OL81W: 'OL8W', OL120W: 'OL12W' };
 const SITELINKS = { Q101: 60, Q105: 30, Q107: 138, Q108: 74, Q103: 50, Q106: 20, Q110: 12 };
 
 // Wikidata's other vocabularies, keyed by Open Library work: awards (P166)
@@ -479,20 +494,23 @@ function bindingsFor(query) {
   // that book's end, as the real query returns it.
   if (query.includes('wdt:P4969')) {
     const keys = new Set([...query.matchAll(/"(OL\d+W)"/g)].map((m) => m[1]));
-    const titleOf = (key) => WORKS.find((w) => w.key === key)?.title || key;
+    const current = (key) => Object.keys(STALE_IDS).find((k) => STALE_IDS[k].includes(key)) || key;
+    const titleOf = (key) => WORKS.find((w) => w.key === (REDIRECTS[key] || current(key)))?.title || key;
+    const itemOf = (key) => ITEM_OF[current(key)] || `Q9${current(key).replace(/\D/g, '')}`;
     const rows = [];
     for (const [from, to, rel] of LINEAGE) {
       const row = (asked, other, dir) =>
         rows.push({
           ol: literal(asked),
+          item: entity(itemOf(asked)),
           rel: literal(rel),
           dir: literal(dir),
-          other: entity(ITEM_OF[other] || `Q9${other.replace(/\D/g, '')}`),
+          other: entity(itemOf(other)),
           otherLabel: literal(titleOf(other)),
           otherOl: literal(other),
         });
-      if (keys.has(to)) row(to, from, 'to');
-      if (keys.has(from)) row(from, to, 'from');
+      if (keys.has(to)) for (const other of [from, ...(STALE_IDS[from] || [])]) row(to, other, 'to');
+      if (keys.has(from)) for (const other of [to, ...(STALE_IDS[to] || [])]) row(from, other, 'from');
     }
     return rows;
   }

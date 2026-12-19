@@ -628,46 +628,74 @@ export function influenceNeighbours(qids) {
  * and Jane Eyre share almost no subject headings — and they are sparse: most
  * books have none.
  *
+ * "Follows" needs care. On a novel it is as often used for the author's next
+ * book as for a sequel: Sense and Sensibility is "followed by" Pride and
+ * Prejudice. So it only counts between two books in the same series (P179),
+ * or where it is written on the series claim itself.
+ *
  * Asked of a set of books, in both directions. The far end has to carry an
  * Open Library work ID, which is what keeps the films, operas and video games
- * that are "based on" famous novels out of a map of books.
+ * that are "based on" famous novels out of a map of books. One Wikidata item
+ * can carry several such IDs, left over from records Open Library has since
+ * merged, so each end comes with all of them.
  *
  * Returns `{ edges }`, each `{ from, to, relation }` running from the earlier
  * or source work to the later or derived one, with `from` and `to` as
- * `{ key, label }` — or null when the service couldn't be reached.
+ * `{ key, keys, label }` — or null when the service couldn't be reached.
  */
 export function lineageOf(openLibraryKeys) {
   const keys = [...new Set(openLibraryKeys.filter((k) => /^OL\d+W$/.test(k || '')))].sort();
   if (!keys.length) return Promise.resolve({ edges: [] });
 
   return cached(`wd:lineage:${keys.join(',')}`, async () => {
-    const edges = new Map();
+    const asked = new Set(keys);
+    const ends = new Map(); // Wikidata item → { keys, label }
+    const edges = new Map(); // "from>to" by item → relation
     let reachable = false;
+
+    const endFor = (qid) => {
+      if (!ends.has(qid)) ends.set(qid, { keys: new Set(), label: '' });
+      return ends.get(qid);
+    };
 
     for (const batch of chunk(keys, BATCH)) {
       // ?dir says which end the asked-about book is: "to" when the other book
       // came first, "from" when the other book came after.
+      //
+      // The planner is told to take the patterns in the order written. Left to
+      // itself it starts from every "based on" claim on Wikidata and the query
+      // runs past a minute; starting from the handful of books asked about, it
+      // answers in about a second.
       const rows = await runQuery(`
-        SELECT DISTINCT ?ol ?rel ?dir ?other ?otherLabel ?otherOl WHERE {
+        SELECT DISTINCT ?ol ?item ?rel ?dir ?other ?otherLabel ?otherOl WHERE {
+          hint:Query hint:optimizer "None" .
           VALUES ?ol { ${quoted(batch)} }
           ?item wdt:P648 ?ol .
           {
-            { ?item wdt:P144 ?other . } UNION { ?other wdt:P4969 ?item . }
+            ?item wdt:P144|^wdt:P4969 ?other .
             BIND("basedOn" AS ?rel) BIND("to" AS ?dir)
           } UNION {
-            { ?other wdt:P144 ?item . } UNION { ?item wdt:P4969 ?other . }
+            ?item ^wdt:P144|wdt:P4969 ?other .
             BIND("basedOn" AS ?rel) BIND("from" AS ?dir)
           } UNION {
             ?item wdt:P941 ?other .
             BIND("inspiredBy" AS ?rel) BIND("to" AS ?dir)
           } UNION {
-            ?other wdt:P941 ?item .
+            ?item ^wdt:P941 ?other .
             BIND("inspiredBy" AS ?rel) BIND("from" AS ?dir)
           } UNION {
-            { ?item wdt:P155 ?other . } UNION { ?other wdt:P156 ?item . }
+            ?item wdt:P155|^wdt:P156 ?other .
+            ?item wdt:P179 ?series . ?other wdt:P179 ?series .
             BIND("follows" AS ?rel) BIND("to" AS ?dir)
           } UNION {
-            { ?other wdt:P155 ?item . } UNION { ?item wdt:P156 ?other . }
+            ?item ^wdt:P155|wdt:P156 ?other .
+            ?item wdt:P179 ?series . ?other wdt:P179 ?series .
+            BIND("follows" AS ?rel) BIND("from" AS ?dir)
+          } UNION {
+            ?item p:P179 ?membership . ?membership pq:P155 ?other .
+            BIND("follows" AS ?rel) BIND("to" AS ?dir)
+          } UNION {
+            ?item p:P179 ?membership . ?membership pq:P156 ?other .
             BIND("follows" AS ?rel) BIND("from" AS ?dir)
           }
           ?other wdt:P648 ?otherOl .
@@ -678,27 +706,38 @@ export function lineageOf(openLibraryKeys) {
       if (rows === null) continue;
       reachable = true;
       for (const row of rows) {
-        const key = value(row, 'ol');
-        const otherKey = value(row, 'otherOl');
+        const item = qidOf(value(row, 'item'));
+        const other = qidOf(value(row, 'other'));
         const relation = value(row, 'rel');
-        const label = value(row, 'otherLabel');
-        if (!key || !otherKey || key === otherKey || !relation) continue;
-        const asked = { key, label: '' };
-        const other = { key: otherKey, label: isPlaceholder(label) ? '' : label };
-        const [from, to] = value(row, 'dir') === 'to' ? [other, asked] : [asked, other];
-        const id = `${from.key}>${to.key}`;
-        const known = edges.get(id);
+        if (!item || !other || item === other || !LINEAGE_RANK.hasOwnProperty(relation)) continue;
+        endFor(item).keys.add(value(row, 'ol'));
+        const far = endFor(other);
+        far.keys.add(value(row, 'otherOl'));
+        if (!isPlaceholder(value(row, 'otherLabel'))) far.label = value(row, 'otherLabel');
+
+        const id = value(row, 'dir') === 'to' ? `${other}>${item}` : `${item}>${other}`;
         // One link per pair. "Based on" says more than "follows", so it wins
-        // when both are recorded; a label learnt from either direction is kept.
-        if (!known) edges.set(id, { from, to, relation });
-        else {
-          if (LINEAGE_RANK[relation] < LINEAGE_RANK[known.relation]) known.relation = relation;
-          known.from.label ||= from.label;
-          known.to.label ||= to.label;
-        }
+        // when both are recorded.
+        const known = edges.get(id);
+        if (!known || LINEAGE_RANK[relation] < LINEAGE_RANK[known]) edges.set(id, relation);
       }
     }
-    return reachable ? { edges: [...edges.values()] } : null;
+    if (!reachable) return null;
+
+    // The ID a book was asked about under is the one the caller knows it by;
+    // failing that, the oldest record, which is usually the one that survived.
+    const number = (key) => Number(key.replace(/\D/g, ''));
+    const describe = (qid) => {
+      const { keys: all, label } = ends.get(qid);
+      const list = [...all].sort((a, b) => asked.has(b) - asked.has(a) || number(a) - number(b));
+      return { key: list[0], keys: list, label };
+    };
+    return {
+      edges: [...edges].map(([id, relation]) => {
+        const [from, to] = id.split('>');
+        return { from: describe(from), to: describe(to), relation };
+      }),
+    };
   });
 }
 
